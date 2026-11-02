@@ -7,6 +7,8 @@ import {
   createSamplePdf,
   createSampleImage,
   renderPdfThumbnails,
+  renderAllPagesThumbnails,
+  createBlankPageThumbnailDataUrl,
   mergePdfs,
   splitPdf,
   compressPdf,
@@ -54,8 +56,11 @@ const state = {
     // rotate
     rotateAngle: 90,
     rotateScope: 'all',
-    // organize
+    // organize (iLovePDF Style)
     pageOrder: [],
+    organizePages: [],
+    organizeInitialPages: [],
+    organizeCustomFilename: '',
     // pdf-to-jpg / pdf-to-png
     imgScale: 1.5,
     // jpg-to-pdf
@@ -190,6 +195,7 @@ function renderApp() {
             </span>
           </a>
           <a class="nav-link ${state.activeToolId === 'merge' ? 'active' : ''}" data-nav-tool="merge">Merge PDF</a>
+          <a class="nav-link ${state.activeToolId === 'organize' ? 'active' : ''}" data-nav-tool="organize">Organize PDF</a>
           <a class="nav-link ${state.activeToolId === 'split' ? 'active' : ''}" data-nav-tool="split">Split PDF</a>
           <a class="nav-link ${state.activeToolId === 'compress' ? 'active' : ''}" data-nav-tool="compress">Compress PDF</a>
           <a class="nav-link ${state.activeToolId === 'pdf-to-jpg' ? 'active' : ''}" data-nav-tool="pdf-to-jpg">PDF to JPG</a>
@@ -234,6 +240,10 @@ function renderApp() {
           <a class="mobile-nav-item ${state.activeToolId === 'merge' ? 'active' : ''}" data-mobile-tool="merge">
             <i data-lucide="layers" style="width: 18px; height: 18px; color: #005043;"></i>
             <span>Merge PDF</span>
+          </a>
+          <a class="mobile-nav-item ${state.activeToolId === 'organize' ? 'active' : ''}" data-mobile-tool="organize">
+            <i data-lucide="grid" style="width: 18px; height: 18px; color: #e11d48;"></i>
+            <span>Organize PDF</span>
           </a>
           <a class="mobile-nav-item ${state.activeToolId === 'split' ? 'active' : ''}" data-mobile-tool="split">
             <i data-lucide="scissors" style="width: 18px; height: 18px; color: #0d7462;"></i>
@@ -324,7 +334,7 @@ function renderApp() {
             <a class="footer-link" data-footer-tool="merge">Merge PDF</a>
             <a class="footer-link" data-footer-tool="split">Split PDF</a>
             <a class="footer-link" data-footer-tool="compress">Compress PDF</a>
-            <a class="footer-link" data-footer-tool="organize">Organize Pages</a>
+            <a class="footer-link" data-footer-tool="organize">Organize PDF</a>
             <a class="footer-link" data-footer-tool="rotate">Rotate PDF</a>
           </div>
 
@@ -809,6 +819,295 @@ function renderToolStudioView() {
 }
 
 /**
+ * Render Interactive Organize PDF Workspace (iLovePDF Style)
+ */
+function renderOrganizeWorkspace(tool) {
+  const pages = state.toolOptions.organizePages || [];
+  const files = state.selectedFiles || [];
+  const uniqueFilesCount = new Set(pages.filter((p) => !p.isBlank).map((p) => p.fileIndex)).size;
+  const blankCount = pages.filter((p) => p.isBlank).length;
+
+  return `
+    <div class="organize-workspace-container">
+      <!-- Hidden file input for appending more PDFs -->
+      <input type="file" id="organize-file-input" accept=".pdf" multiple style="display: none;" />
+
+      <!-- Sticky Top Actions Bar (iLovePDF Style) -->
+      <div class="organize-top-toolbar">
+        <div class="organize-toolbar-group">
+          <button class="organize-btn btn-primary-accent" id="organize-add-files-btn" title="Add more PDF files to organize">
+            <i data-lucide="plus" style="width: 16px; height: 16px;"></i>
+            <span>Add Files</span>
+          </button>
+
+          <button class="organize-btn" id="organize-add-blank-btn" title="Insert a blank page">
+            <i data-lucide="file-plus" style="width: 16px; height: 16px;"></i>
+            <span>Blank Page</span>
+          </button>
+
+          <div class="organize-toolbar-divider"></div>
+
+          <button class="organize-btn btn-icon-only" id="organize-rot-all-left" title="Rotate all pages counter-clockwise (-90°)">
+            <i data-lucide="rotate-ccw" style="width: 15px; height: 15px;"></i>
+          </button>
+
+          <button class="organize-btn btn-icon-only" id="organize-rot-all-right" title="Rotate all pages clockwise (+90°)">
+            <i data-lucide="rotate-cw" style="width: 15px; height: 15px;"></i>
+          </button>
+
+          <div class="organize-toolbar-divider"></div>
+
+          <!-- Sort dropdown -->
+          <div class="organize-dropdown-wrap">
+            <button class="organize-btn" id="organize-sort-toggle-btn" title="Sort pages">
+              <i data-lucide="arrow-down-up" style="width: 15px; height: 15px;"></i>
+              <span>Sort</span>
+              <i data-lucide="chevron-down" style="width: 12px; height: 12px;"></i>
+            </button>
+            <div class="organize-dropdown-menu hidden" id="organize-sort-menu">
+              <button class="organize-dropdown-item" data-org-sort="original">
+                <i data-lucide="history" style="width: 14px; height: 14px;"></i>
+                <span>Original Order</span>
+              </button>
+              <button class="organize-dropdown-item" data-org-sort="reverse">
+                <i data-lucide="arrow-up-down" style="width: 14px; height: 14px;"></i>
+                <span>Reverse Order</span>
+              </button>
+              <button class="organize-dropdown-item" data-org-sort="name">
+                <i data-lucide="arrow-down-a-z" style="width: 14px; height: 14px;"></i>
+                <span>By File Name (A-Z)</span>
+              </button>
+            </div>
+          </div>
+
+          <button class="organize-btn" id="organize-reset-btn" title="Reset all changes to original order">
+            <i data-lucide="refresh-cw" style="width: 14px; height: 14px;"></i>
+            <span>Reset</span>
+          </button>
+        </div>
+
+        <div class="organize-toolbar-group">
+          <div class="organize-stat-badge">
+            <i data-lucide="layers" style="width: 14px; height: 14px; color: var(--primary);"></i>
+            <span><strong>${pages.length}</strong> ${pages.length === 1 ? 'Page' : 'Pages'}</span>
+            ${uniqueFilesCount > 1 ? `<span class="stat-bullet">•</span><span>${uniqueFilesCount} Files</span>` : ''}
+            ${blankCount > 0 ? `<span class="stat-bullet">•</span><span>${blankCount} Blank</span>` : ''}
+          </div>
+          <button class="organize-btn btn-icon-only text-danger" id="organize-clear-all-btn" title="Remove all files and start over">
+            <i data-lucide="trash-2" style="width: 15px; height: 15px;"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- Drag & Drop Hint Banner -->
+      <div class="organize-hint-banner">
+        <i data-lucide="info" style="width: 16px; height: 16px; color: var(--primary); flex-shrink: 0;"></i>
+        <span>Drag and drop pages to rearrange. Hover over any page to rotate (90°), duplicate, or delete it.</span>
+      </div>
+
+      <!-- Responsive Grid of Interactive Cards (iLovePDF Style) -->
+      ${
+        pages.length === 0
+          ? `
+        <div class="organize-empty-stage">
+          <i data-lucide="file" style="width: 48px; height: 48px; color: var(--text-muted); opacity: 0.6; margin-bottom: 12px;"></i>
+          <h3 style="font-size: 1.2rem; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">No pages in document</h3>
+          <p style="color: var(--text-muted); font-size: 0.9rem;">All pages were removed. Click below to add files or blank pages.</p>
+          <div style="display: flex; gap: 10px; margin-top: 16px;">
+            <button class="btn-primary" id="organize-empty-add-btn">
+              <i data-lucide="plus" style="width: 16px; height: 16px;"></i> Add PDF Files
+            </button>
+            <button class="btn-outline" id="organize-empty-blank-btn">
+              <i data-lucide="file-plus" style="width: 16px; height: 16px;"></i> Add Blank Page
+            </button>
+          </div>
+        </div>
+      `
+          : `
+        <div class="organize-grid" id="organize-grid-container">
+          ${pages
+            .map(
+              (item, idx) => `
+            <div class="organize-card ${item.isBlank ? 'is-blank-page' : ''}" 
+                 data-org-idx="${idx}" 
+                 draggable="true" 
+                 title="Drag to rearrange position">
+              
+              <!-- Card Header: Order Badge & Document Tag -->
+              <div class="org-card-header">
+                <div class="org-order-badge">${idx + 1}</div>
+                ${
+                  !item.isBlank && files.length > 1
+                    ? `
+                  <div class="org-file-tag" title="${item.fileName}">
+                    ${item.fileName}
+                  </div>
+                `
+                    : ''
+                }
+                ${
+                  item.isBlank
+                    ? `
+                  <div class="org-blank-badge">Blank</div>
+                `
+                    : ''
+                }
+              </div>
+
+              <!-- Card Thumbnail Box with CSS Rotation -->
+              <div class="org-card-thumb-wrap">
+                ${
+                  item.isBlank
+                    ? `
+                  <div class="org-blank-page-view">
+                    <i data-lucide="file" style="width: 32px; height: 32px; stroke-dasharray: 4; color: #94a3b8;"></i>
+                    <span>Blank Page</span>
+                  </div>
+                `
+                    : `
+                  <div class="org-img-rotator" style="transform: rotate(${item.rotation}deg);">
+                    <img src="${item.dataUrl}" alt="Page ${item.pageNumber}" class="org-thumb-img" />
+                  </div>
+                `
+                }
+
+                <!-- iLovePDF-Style Hover Action Buttons Overlay -->
+                <div class="org-hover-overlay">
+                  <button class="org-circle-btn" data-org-rot-left="${idx}" title="Rotate Left (-90°)">
+                    <i data-lucide="rotate-ccw" style="width: 14px; height: 14px;"></i>
+                  </button>
+                  <button class="org-circle-btn" data-org-rot-right="${idx}" title="Rotate Right (+90°)">
+                    <i data-lucide="rotate-cw" style="width: 14px; height: 14px;"></i>
+                  </button>
+                  <button class="org-circle-btn" data-org-dup="${idx}" title="Duplicate page">
+                    <i data-lucide="copy" style="width: 14px; height: 14px;"></i>
+                  </button>
+                  <button class="org-circle-btn delete" data-org-del="${idx}" title="Delete page">
+                    <i data-lucide="trash-2" style="width: 14px; height: 14px;"></i>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Card Footer: Original Page Number & Rotation Badge -->
+              <div class="org-card-footer">
+                <span class="org-page-num">${item.isBlank ? 'Blank' : `Page ${item.pageNumber}`}</span>
+                ${
+                  item.rotation !== 0
+                    ? `
+                  <span class="org-rot-pill" title="Rotated ${item.rotation}°">
+                    <i data-lucide="rotate-cw" style="width: 10px; height: 10px;"></i> ${item.rotation}°
+                  </span>
+                `
+                    : ''
+                }
+              </div>
+
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+      `
+      }
+    </div>
+  `;
+}
+
+/**
+ * Render Organize PDF Sidebar (iLovePDF Style)
+ */
+function renderOrganizeSidebar() {
+  const pages = state.toolOptions.organizePages || [];
+  const files = state.selectedFiles || [];
+  const rotatedPages = pages.filter((p) => p.rotation !== 0).length;
+  const blankPages = pages.filter((p) => p.isBlank).length;
+
+  return `
+    <div class="organize-sidebar-panel">
+      <div class="form-group">
+        <label class="form-label" style="display: flex; align-items: center; justify-content: space-between;">
+          <span>Output PDF File Name</span>
+          <i data-lucide="file-edit" style="width: 14px; height: 14px; color: var(--text-muted);"></i>
+        </label>
+        <input 
+          type="text" 
+          class="form-input" 
+          id="organize-filename-input" 
+          value="${state.toolOptions.organizeCustomFilename || (files[0] ? files[0].name.replace(/\.[^/.]+$/, '') + '_organized.pdf' : 'organized_document.pdf')}" 
+          placeholder="organized_document.pdf" 
+        />
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Document Summary</label>
+        <div class="organize-summary-card">
+          <div class="summary-row">
+            <span class="summary-label"><i data-lucide="layers" style="width: 14px; height: 14px;"></i> Total Pages:</span>
+            <span class="summary-value" style="font-weight: 800; color: var(--primary);">${pages.length}</span>
+          </div>
+          <div class="summary-row">
+            <span class="summary-label"><i data-lucide="file-text" style="width: 14px; height: 14px;"></i> Source Documents:</span>
+            <span class="summary-value">${files.length}</span>
+          </div>
+          ${
+            rotatedPages > 0
+              ? `
+            <div class="summary-row">
+              <span class="summary-label"><i data-lucide="rotate-cw" style="width: 14px; height: 14px; color: #f59e0b;"></i> Rotated Pages:</span>
+              <span class="summary-value" style="color: #f59e0b; font-weight: 700;">${rotatedPages}</span>
+            </div>
+          `
+              : ''
+          }
+          ${
+            blankPages > 0
+              ? `
+            <div class="summary-row">
+              <span class="summary-label"><i data-lucide="file-plus" style="width: 14px; height: 14px; color: #10b981;"></i> Blank Pages:</span>
+              <span class="summary-value" style="color: #10b981; font-weight: 700;">${blankPages}</span>
+            </div>
+          `
+              : ''
+          }
+        </div>
+      </div>
+
+      <!-- Quick Action Shortcuts in Sidebar -->
+      <div class="form-group">
+        <label class="form-label">Quick Page Actions</label>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+          <button class="btn-outline" id="sidebar-rot-all-left" style="font-size: 0.8rem; padding: 8px 10px; display: flex; align-items: center; justify-content: center; gap: 6px;">
+            <i data-lucide="rotate-ccw" style="width: 13px; height: 13px;"></i> Rotate -90°
+          </button>
+          <button class="btn-outline" id="sidebar-rot-all-right" style="font-size: 0.8rem; padding: 8px 10px; display: flex; align-items: center; justify-content: center; gap: 6px;">
+            <i data-lucide="rotate-cw" style="width: 13px; height: 13px;"></i> Rotate +90°
+          </button>
+          <button class="btn-outline" id="sidebar-add-blank" style="font-size: 0.8rem; padding: 8px 10px; display: flex; align-items: center; justify-content: center; gap: 6px;">
+            <i data-lucide="file-plus" style="width: 13px; height: 13px;"></i> + Blank Page
+          </button>
+          <button class="btn-outline" id="sidebar-reverse-order" style="font-size: 0.8rem; padding: 8px 10px; display: flex; align-items: center; justify-content: center; gap: 6px;">
+            <i data-lucide="arrow-up-down" style="width: 13px; height: 13px;"></i> Reverse Order
+          </button>
+        </div>
+      </div>
+
+      <div class="organize-tips-box">
+        <div style="font-weight: 700; font-size: 0.85rem; margin-bottom: 6px; color: var(--text-main); display: flex; align-items: center; gap: 6px;">
+          <i data-lucide="sparkles" style="width: 14px; height: 14px; color: var(--accent-gold);"></i>
+          <span>iLovePDF Organize Features</span>
+        </div>
+        <ul style="margin: 0; padding-left: 18px; font-size: 0.8rem; color: var(--text-muted); line-height: 1.5;">
+          <li>Drag & drop cards to reorder anywhere</li>
+          <li>Hover card to rotate (↺/↻), duplicate, or delete</li>
+          <li>Add multiple PDFs to combine & sort</li>
+          <li>100% private, client-side execution</li>
+        </ul>
+      </div>
+    </div>
+  `;
+}
+
+/**
  * Render Studio Stage Content (Dropzone / Thumbnails / Progress / Success)
  */
 function renderStudioStageContent(tool) {
@@ -1112,7 +1411,12 @@ function renderStudioStageContent(tool) {
     `;
   }
 
-  // Case C: Interactive PDF Editor (Sejda-Style)
+  // Case C: Interactive Organize PDF Workspace (iLovePDF Style)
+  if (tool.id === 'organize') {
+    return renderOrganizeWorkspace(tool);
+  }
+
+  // Case D: Interactive PDF Editor (Sejda-Style)
   if (tool.id === 'edit-pdf') {
     return `
       <div id="interactive-pdf-editor-container" style="width: 100%;"></div>
@@ -1346,12 +1650,7 @@ function renderToolSpecificControls(tool, opts) {
       `;
 
     case 'organize':
-      return `
-        <div class="form-group">
-          <span class="form-label">Interactive Page Grid</span>
-          <p class="form-sublabel">Drag any page thumbnail to move it, or use the arrow buttons to shift it earlier or later. The numbered badge shows its new position. Delete unwanted pages with the trash icon.</p>
-        </div>
-      `;
+      return renderOrganizeSidebar();
 
     case 'pdf-to-jpg':
       return `
@@ -1600,6 +1899,11 @@ function openTool(toolId) {
   state.isProcessing = false;
   state.progress = 0;
   state.progressText = '';
+  if (toolId === 'organize') {
+    state.toolOptions.organizePages = [];
+    state.toolOptions.organizeInitialPages = [];
+    state.toolOptions.organizeCustomFilename = '';
+  }
   renderApp();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -1614,6 +1918,74 @@ function goHome() {
   state.selectedFiles = [];
   renderApp();
   window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+/**
+ * Handle File Selection for Organize Tool (iLovePDF Style)
+ */
+async function handleOrganizeFilesSelected(newFiles) {
+  const pdfFiles = Array.from(newFiles).filter(
+    (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+  );
+  if (pdfFiles.length === 0) {
+    showToast('Please select valid PDF documents.', 'error');
+    return;
+  }
+
+  state.isProcessing = true;
+  state.progress = 15;
+  state.progressText = 'Extracting PDF pages...';
+  renderApp();
+
+  try {
+    for (let fIdx = 0; fIdx < pdfFiles.length; fIdx++) {
+      const file = pdfFiles[fIdx];
+      let existingFileIdx = state.selectedFiles.indexOf(file);
+      if (existingFileIdx === -1) {
+        state.selectedFiles.push(file);
+        existingFileIdx = state.selectedFiles.length - 1;
+      }
+
+      const { numPages, pages } = await renderAllPagesThumbnails(file, (curr, total) => {
+        const subPct = Math.round(20 + ((fIdx + curr / total) / pdfFiles.length) * 60);
+        state.progress = subPct;
+        state.progressText = `Extracting page ${curr} of ${total} from ${file.name}...`;
+        const bar = document.querySelector('.progress-bar-fill');
+        if (bar) bar.style.width = `${subPct}%`;
+        const lbl = document.querySelector('.processing-overlay p');
+        if (lbl) lbl.textContent = `Extracting page ${curr} of ${total} from ${file.name}...`;
+      });
+
+      pages.forEach((p) => {
+        state.toolOptions.organizePages.push({
+          id: `org_${existingFileIdx}_${p.pageNumber}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          fileIndex: existingFileIdx,
+          fileName: file.name,
+          pageIndex: p.pageIndex,
+          pageNumber: p.pageNumber,
+          rotation: 0,
+          dataUrl: p.dataUrl,
+          width: p.width,
+          height: p.height,
+          isBlank: false,
+        });
+      });
+    }
+
+    state.toolOptions.organizeInitialPages = JSON.parse(JSON.stringify(state.toolOptions.organizePages));
+    state.totalPages = state.toolOptions.organizePages.length;
+    if (!state.toolOptions.organizeCustomFilename && state.selectedFiles[0]) {
+      state.toolOptions.organizeCustomFilename =
+        state.selectedFiles[0].name.replace(/\.[^/.]+$/, '') + '_organized.pdf';
+    }
+    showToast(`${state.toolOptions.organizePages.length} total pages ready to organize!`, 'success');
+  } catch (err) {
+    console.error('Error loading organize PDF pages', err);
+    showToast('Failed to load some PDF pages. Please verify the files.', 'error');
+  } finally {
+    state.isProcessing = false;
+    renderApp();
+  }
 }
 
 /**
@@ -1648,6 +2020,11 @@ async function handleFilesSelected(fileList) {
   const files = Array.from(fileList);
 
   if (files.length === 0) return;
+
+  if (tool && tool.id === 'organize') {
+    await handleOrganizeFilesSelected(files);
+    return;
+  }
 
   if (tool && tool.multiple) {
     state.selectedFiles = [...state.selectedFiles, ...files];
@@ -1769,9 +2146,18 @@ async function executeTool() {
         );
         break;
 
-      case 'organize':
-        result = await organizePdf(file, state.toolOptions.pageOrder, onProgress);
+      case 'organize': {
+        const pages = state.toolOptions.organizePages;
+        if (!pages || pages.length === 0) {
+          showToast('Your document has no pages. Please add at least one page.', 'error');
+          state.isProcessing = false;
+          renderApp();
+          return;
+        }
+        const customName = state.toolOptions.organizeCustomFilename;
+        result = await organizePdf(pages, state.selectedFiles, { filename: customName }, onProgress);
         break;
+      }
 
       case 'pdf-to-jpg':
         result = await pdfToImages(file, 'jpg', state.toolOptions.imgScale, onProgress);
@@ -2176,83 +2562,217 @@ function attachStudioListeners() {
     });
   });
 
-  // Organize: delete page
-  document.querySelectorAll('[data-delete-page]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const idx = parseInt(btn.getAttribute('data-delete-page'), 10);
-      state.toolOptions.pageOrder.splice(idx, 1);
-      state.thumbnails.splice(idx, 1);
-      renderApp();
-    });
-  });
-
-  // Organize: reorder page (move earlier / later)
-  function movePage(fromIdx, toIdx) {
-    if (
-      fromIdx === toIdx ||
-      fromIdx < 0 ||
-      toIdx < 0 ||
-      fromIdx >= state.thumbnails.length ||
-      toIdx >= state.thumbnails.length
-    ) {
-      return;
-    }
-    const [movedThumb] = state.thumbnails.splice(fromIdx, 1);
-    state.thumbnails.splice(toIdx, 0, movedThumb);
-    const [movedPage] = state.toolOptions.pageOrder.splice(fromIdx, 1);
-    state.toolOptions.pageOrder.splice(toIdx, 0, movedPage);
-    renderApp();
-  }
-
-  document.querySelectorAll('[data-move-page-up]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const idx = parseInt(btn.getAttribute('data-move-page-up'), 10);
-      movePage(idx, idx - 1);
-    });
-  });
-
-  document.querySelectorAll('[data-move-page-down]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const idx = parseInt(btn.getAttribute('data-move-page-down'), 10);
-      movePage(idx, idx + 1);
-    });
-  });
-
-  // Organize: drag & drop to reorder pages
+  // ==========================================================================
+  // Organize PDF (iLovePDF Style) Interactive Listeners
+  // ==========================================================================
   if (state.activeToolId === 'organize') {
-    let dragSrcIdx = null;
-    document.querySelectorAll('.thumbnail-item[draggable="true"]').forEach((el) => {
-      el.addEventListener('dragstart', (e) => {
-        dragSrcIdx = parseInt(el.getAttribute('data-thumb-idx'), 10);
-        el.classList.add('dragging');
+    // 1. Output filename input
+    document.getElementById('organize-filename-input')?.addEventListener('input', (e) => {
+      state.toolOptions.organizeCustomFilename = e.target.value;
+    });
+
+    // 2. Add more files via hidden file input
+    const orgFileInput = document.getElementById('organize-file-input');
+    const triggerFileAdd = () => orgFileInput?.click();
+    document.getElementById('organize-add-files-btn')?.addEventListener('click', triggerFileAdd);
+    document.getElementById('organize-empty-add-btn')?.addEventListener('click', triggerFileAdd);
+
+    orgFileInput?.addEventListener('change', async (e) => {
+      if (e.target.files && e.target.files.length > 0) {
+        await handleOrganizeFilesSelected(e.target.files);
+        orgFileInput.value = '';
+      }
+    });
+
+    // 3. Add Blank Page
+    const handleAddBlank = () => {
+      state.toolOptions.organizePages.push({
+        id: `blank_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        fileIndex: -1,
+        fileName: 'Blank Page',
+        pageIndex: -1,
+        pageNumber: null,
+        rotation: 0,
+        dataUrl: '',
+        width: 200,
+        height: 282,
+        isBlank: true,
+      });
+      state.totalPages = state.toolOptions.organizePages.length;
+      renderApp();
+      showToast('Blank page inserted', 'success');
+    };
+    document.getElementById('organize-add-blank-btn')?.addEventListener('click', handleAddBlank);
+    document.getElementById('sidebar-add-blank')?.addEventListener('click', handleAddBlank);
+    document.getElementById('organize-empty-blank-btn')?.addEventListener('click', handleAddBlank);
+
+    // 4. Rotate All Pages
+    const handleRotateAll = (delta) => {
+      if (!state.toolOptions.organizePages || state.toolOptions.organizePages.length === 0) return;
+      state.toolOptions.organizePages.forEach((p) => {
+        p.rotation = ((p.rotation + delta) % 360 + 360) % 360;
+      });
+      renderApp();
+      showToast(`Rotated all pages ${delta > 0 ? '+90°' : '-90°'}`, 'info');
+    };
+    document.getElementById('organize-rot-all-left')?.addEventListener('click', () => handleRotateAll(-90));
+    document.getElementById('sidebar-rot-all-left')?.addEventListener('click', () => handleRotateAll(-90));
+    document.getElementById('organize-rot-all-right')?.addEventListener('click', () => handleRotateAll(90));
+    document.getElementById('sidebar-rot-all-right')?.addEventListener('click', () => handleRotateAll(90));
+
+    // 5. Sort Menu & Options
+    const sortToggleBtn = document.getElementById('organize-sort-toggle-btn');
+    const sortMenu = document.getElementById('organize-sort-menu');
+    sortToggleBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      sortMenu?.classList.toggle('hidden');
+    });
+    document.addEventListener('click', () => {
+      sortMenu?.classList.add('hidden');
+    });
+
+    document.querySelectorAll('[data-org-sort]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sortType = btn.getAttribute('data-org-sort');
+        sortMenu?.classList.add('hidden');
+        if (sortType === 'original') {
+          if (state.toolOptions.organizeInitialPages && state.toolOptions.organizeInitialPages.length > 0) {
+            state.toolOptions.organizePages = JSON.parse(JSON.stringify(state.toolOptions.organizeInitialPages));
+            renderApp();
+            showToast('Restored original page order', 'info');
+          }
+        } else if (sortType === 'reverse') {
+          state.toolOptions.organizePages.reverse();
+          renderApp();
+          showToast('Reversed page sequence', 'info');
+        } else if (sortType === 'name') {
+          state.toolOptions.organizePages.sort((a, b) => {
+            if (a.fileName === b.fileName) return (a.pageIndex || 0) - (b.pageIndex || 0);
+            return a.fileName.localeCompare(b.fileName);
+          });
+          renderApp();
+          showToast('Sorted pages by file name', 'info');
+        }
+      });
+    });
+
+    document.getElementById('sidebar-reverse-order')?.addEventListener('click', () => {
+      state.toolOptions.organizePages.reverse();
+      renderApp();
+      showToast('Reversed page sequence', 'info');
+    });
+
+    // 6. Reset & Clear All
+    document.getElementById('organize-reset-btn')?.addEventListener('click', () => {
+      if (state.toolOptions.organizeInitialPages && state.toolOptions.organizeInitialPages.length > 0) {
+        state.toolOptions.organizePages = JSON.parse(JSON.stringify(state.toolOptions.organizeInitialPages));
+        renderApp();
+        showToast('Reset pages to initial order', 'info');
+      }
+    });
+
+    document.getElementById('organize-clear-all-btn')?.addEventListener('click', () => {
+      state.selectedFiles = [];
+      state.toolOptions.organizePages = [];
+      state.toolOptions.organizeInitialPages = [];
+      state.totalPages = 0;
+      renderApp();
+      showToast('Cleared all pages', 'info');
+    });
+
+    // 7. Individual Card Actions (Rotate Left, Rotate Right, Duplicate, Delete)
+    document.querySelectorAll('[data-org-rot-left]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.getAttribute('data-org-rot-left'), 10);
+        const page = state.toolOptions.organizePages[idx];
+        if (page) {
+          page.rotation = ((page.rotation - 90) % 360 + 360) % 360;
+          renderApp();
+        }
+      });
+    });
+
+    document.querySelectorAll('[data-org-rot-right]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.getAttribute('data-org-rot-right'), 10);
+        const page = state.toolOptions.organizePages[idx];
+        if (page) {
+          page.rotation = (page.rotation + 90) % 360;
+          renderApp();
+        }
+      });
+    });
+
+    document.querySelectorAll('[data-org-dup]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.getAttribute('data-org-dup'), 10);
+        const page = state.toolOptions.organizePages[idx];
+        if (page) {
+          const clone = {
+            ...page,
+            id: `org_${page.fileIndex}_${page.pageNumber}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          };
+          state.toolOptions.organizePages.splice(idx + 1, 0, clone);
+          state.totalPages = state.toolOptions.organizePages.length;
+          renderApp();
+          showToast('Page duplicated', 'success');
+        }
+      });
+    });
+
+    document.querySelectorAll('[data-org-del]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.getAttribute('data-org-del'), 10);
+        state.toolOptions.organizePages.splice(idx, 1);
+        state.totalPages = state.toolOptions.organizePages.length;
+        renderApp();
+        showToast('Page removed', 'info');
+      });
+    });
+
+    // 8. Drag and Drop Reordering (HTML5)
+    let orgDragSrcIdx = null;
+    document.querySelectorAll('.organize-card[draggable="true"]').forEach((card) => {
+      card.addEventListener('dragstart', (e) => {
+        orgDragSrcIdx = parseInt(card.getAttribute('data-org-idx'), 10);
+        card.classList.add('org-dragging');
         e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', String(dragSrcIdx));
+        e.dataTransfer.setData('text/plain', String(orgDragSrcIdx));
       });
 
-      el.addEventListener('dragend', () => {
-        el.classList.remove('dragging');
-        document.querySelectorAll('.thumbnail-item.drag-over-target').forEach((t) => {
-          t.classList.remove('drag-over-target');
+      card.addEventListener('dragend', () => {
+        card.classList.remove('org-dragging');
+        document.querySelectorAll('.organize-card.org-drag-over').forEach((el) => {
+          el.classList.remove('org-drag-over');
         });
-        dragSrcIdx = null;
+        orgDragSrcIdx = null;
       });
 
-      el.addEventListener('dragover', (e) => {
+      card.addEventListener('dragover', (e) => {
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
-        el.classList.add('drag-over-target');
+        card.classList.add('org-drag-over');
       });
 
-      el.addEventListener('dragleave', () => {
-        el.classList.remove('drag-over-target');
+      card.addEventListener('dragleave', () => {
+        card.classList.remove('org-drag-over');
       });
 
-      el.addEventListener('drop', (e) => {
+      card.addEventListener('drop', (e) => {
         e.preventDefault();
-        el.classList.remove('drag-over-target');
-        const targetIdx = parseInt(el.getAttribute('data-thumb-idx'), 10);
-        const srcIdx = dragSrcIdx !== null ? dragSrcIdx : parseInt(e.dataTransfer.getData('text/plain'), 10);
-        movePage(srcIdx, targetIdx);
+        card.classList.remove('org-drag-over');
+        const targetIdx = parseInt(card.getAttribute('data-org-idx'), 10);
+        const srcIdx = orgDragSrcIdx !== null ? orgDragSrcIdx : parseInt(e.dataTransfer.getData('text/plain'), 10);
+        if (!isNaN(srcIdx) && !isNaN(targetIdx) && srcIdx !== targetIdx) {
+          const [movedItem] = state.toolOptions.organizePages.splice(srcIdx, 1);
+          state.toolOptions.organizePages.splice(targetIdx, 0, movedItem);
+          renderApp();
+        }
       });
     });
   }

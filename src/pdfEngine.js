@@ -258,6 +258,75 @@ export async function renderPdfThumbnails(file, maxPages = 6) {
 }
 
 /**
+ * Render visual preview thumbnails for ALL pages of a PDF file
+ */
+export async function renderAllPagesThumbnails(file, onProgress) {
+  const buffer = await readFileAsArrayBuffer(file);
+  const loadingTask = pdfjsLib.getDocument({ data: buffer });
+  const pdf = await loadingTask.promise;
+  const numPages = pdf.numPages;
+  const pages = [];
+
+  for (let i = 1; i <= numPages; i++) {
+    const page = await pdf.getPage(i);
+    const viewport = page.getViewport({ scale: 0.35 });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    const ctx = canvas.getContext('2d');
+
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    pages.push({
+      pageNumber: i,
+      pageIndex: i - 1,
+      dataUrl: canvas.toDataURL('image/jpeg', 0.82),
+      width: viewport.width,
+      height: viewport.height,
+    });
+    if (onProgress) onProgress(i, numPages);
+  }
+
+  return {
+    numPages,
+    pages,
+  };
+}
+
+/**
+ * Generate a clean blank page thumbnail image data URL
+ */
+export function createBlankPageThumbnailDataUrl(width = 160, height = 226) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+
+  // Background
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+
+  // Subtle page boundary
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(6, 6, width - 12, height - 12);
+
+  // Dotted inner guideline
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.strokeRect(14, 14, width - 28, height - 28);
+
+  // Faint blank page label
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = 'bold 11px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('BLANK PAGE', width / 2, height / 2);
+
+  return canvas.toDataURL('image/png');
+}
+
+/**
  * 1. MERGE PDFs
  */
 export async function mergePdfs(files, onProgress) {
@@ -490,24 +559,96 @@ export async function rotatePdf(file, angle = 90, selectedPages = 'all', onProgr
 }
 
 /**
- * 5. ORGANIZE / REORDER / REMOVE PAGES
+ * 5. ORGANIZE / REORDER / ROTATE / BLANK PAGES (iLovePDF Style)
  */
-export async function organizePdf(file, pageOrder, onProgress) {
-  if (onProgress) onProgress(20, 'Loading document...');
-  const buffer = await readFileAsArrayBuffer(file);
-  const originalPdf = await PDFDocument.load(buffer, { ignoreEncryption: true });
+export async function organizePdf(pagesOrFile, filesOrPageOrder, optionsOrProgress, maybeProgress) {
+  // Support legacy signature: organizePdf(file, pageOrder, onProgress)
+  if (pagesOrFile instanceof File && Array.isArray(filesOrPageOrder) && typeof filesOrPageOrder[0] === 'number') {
+    const file = pagesOrFile;
+    const pageOrder = filesOrPageOrder;
+    const onProgress = typeof optionsOrProgress === 'function' ? optionsOrProgress : maybeProgress;
 
+    if (onProgress) onProgress(20, 'Loading document...');
+    const buffer = await readFileAsArrayBuffer(file);
+    const originalPdf = await PDFDocument.load(buffer, { ignoreEncryption: true });
+
+    const newDoc = await PDFDocument.create();
+    if (onProgress) onProgress(50, 'Reorganizing pages...');
+    const copiedPages = await newDoc.copyPages(originalPdf, pageOrder);
+    copiedPages.forEach(p => newDoc.addPage(p));
+
+    if (onProgress) onProgress(90, 'Saving reorganized PDF...');
+    const pdfBytes = await newDoc.save();
+    if (onProgress) onProgress(100, 'Done!');
+
+    return {
+      filename: file.name.replace(/\.[^/.]+$/, '') + '_organized.pdf',
+      data: pdfBytes,
+      type: 'pdf',
+      size: pdfBytes.byteLength,
+    };
+  }
+
+  // Full iLovePDF-style organize:
+  // organizePdf(pagesList, filesList, { filename }, onProgress)
+  const pagesList = Array.isArray(pagesOrFile) ? pagesOrFile : [];
+  const filesList = Array.isArray(filesOrPageOrder) ? filesOrPageOrder : [filesOrPageOrder];
+  const options = (typeof optionsOrProgress === 'object' && optionsOrProgress !== null) ? optionsOrProgress : {};
+  const onProgress = typeof optionsOrProgress === 'function' ? optionsOrProgress : maybeProgress;
+
+  if (onProgress) onProgress(10, 'Initializing PDF organizer...');
   const newDoc = await PDFDocument.create();
-  if (onProgress) onProgress(50, 'Reorganizing pages...');
-  const copiedPages = await newDoc.copyPages(originalPdf, pageOrder);
-  copiedPages.forEach(p => newDoc.addPage(p));
 
-  if (onProgress) onProgress(90, 'Saving reorganized PDF...');
+  // Cache loaded source documents to avoid re-parsing same PDF multiple times
+  const loadedDocs = new Map();
+  const totalPages = pagesList.length;
+
+  for (let i = 0; i < totalPages; i++) {
+    const item = pagesList[i];
+    const pct = Math.round(15 + ((i + 1) / totalPages) * 75);
+    if (onProgress) onProgress(pct, `Arranging page ${i + 1} of ${totalPages}...`);
+
+    if (item.isBlank) {
+      // Standard A4: 595.28 x 841.89 points
+      newDoc.addPage([595.28, 841.89]);
+    } else {
+      const file = filesList[item.fileIndex];
+      if (!file) continue;
+
+      if (!loadedDocs.has(item.fileIndex)) {
+        const buffer = await readFileAsArrayBuffer(file);
+        const doc = await PDFDocument.load(buffer, { ignoreEncryption: true });
+        loadedDocs.set(item.fileIndex, doc);
+      }
+
+      const srcDoc = loadedDocs.get(item.fileIndex);
+      const [copiedPage] = await newDoc.copyPages(srcDoc, [item.pageIndex]);
+
+      if (item.rotation) {
+        const baseAngle = copiedPage.getRotation().angle || 0;
+        const finalAngle = ((baseAngle + item.rotation) % 360 + 360) % 360;
+        copiedPage.setRotation(degrees(finalAngle));
+      }
+
+      newDoc.addPage(copiedPage);
+    }
+  }
+
+  if (onProgress) onProgress(92, 'Finalizing output PDF document...');
   const pdfBytes = await newDoc.save();
-  if (onProgress) onProgress(100, 'Done!');
+  if (onProgress) onProgress(100, 'Organized PDF ready!');
+
+  let defaultName = 'organized_document.pdf';
+  if (filesList[0] && filesList[0].name) {
+    defaultName = filesList[0].name.replace(/\.[^/.]+$/, '') + '_organized.pdf';
+  }
+  let finalName = options.filename && options.filename.trim() ? options.filename.trim() : defaultName;
+  if (!finalName.toLowerCase().endsWith('.pdf')) {
+    finalName += '.pdf';
+  }
 
   return {
-    filename: file.name.replace(/\.[^/.]+$/, '') + '_organized.pdf',
+    filename: finalName,
     data: pdfBytes,
     type: 'pdf',
     size: pdfBytes.byteLength,
