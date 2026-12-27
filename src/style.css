@@ -4604,3 +4604,7 @@ input, select, textarea {
 .studio-stage, .studio-stage > *, .studio-layout > *, .studio-grid > * { min-width: 0; max-width: 100%; }
 
 [data-theme='dark'] .th-card-icon { background: rgba(255, 255, 255, 0.08); color: color-mix(in srgb, var(--tc) 40%, #ffffff); }
+
+/* Dark mode: brand-green text set inline is unreadable on dark surfaces, use gold instead */
+[data-theme='dark'] [style*="color: var(--primary)"] { color: var(--accent-gold) !important; }
+[data-theme='dark'] [style*="border: 2px solid #0284c7"] { color: #7dd3fc !important; }
