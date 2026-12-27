@@ -233,7 +233,7 @@ function renderApp() {
             <div class="brand-tagline-sub">Centre of thinking</div>
           </div>
         </div>
-        <button class="mobile-nav-close" id="mobile-nav-close-btn" aria-label="Close menu">
+        <button class="mobile-nav-close mobile-nav-close-btn" id="mobile-nav-close-btn" aria-label="Close menu">
           <i data-lucide="x" style="width: 20px; height: 20px;"></i>
         </button>
       </div>
