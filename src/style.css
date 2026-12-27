@@ -4660,3 +4660,10 @@ input, select, textarea {
 @media (max-width: 640px), (max-height: 500px) {
   .organize-top-toolbar { position: static; }
 }
+
+/* Tool page header: on very narrow phones the back button beside the title squeezed
+   the title into a thin column, so stack them. */
+@media (max-width: 480px) {
+  .studio-title-area { flex-direction: column; align-items: flex-start; gap: 12px; }
+  .studio-title-text h1 { font-size: 1.5rem; }
+}
