@@ -110,7 +110,7 @@ export class PdfEditor {
                 <i data-lucide="type" style="width: 17px; height: 17px;"></i>
                 <span>Text</span>
               </button>
-              <button class="tool-btn ${this.activeTool === 'whiteout' ? 'active' : ''}" data-tool="whiteout" title="Whiteout (Erase or redact content)">
+              <button class="tool-btn ${this.activeTool === 'whiteout' ? 'active' : ''}" data-tool="whiteout" title="Whiteout (Cover content; it is hidden, not deleted)">
                 <i data-lucide="eraser" style="width: 17px; height: 17px;"></i>
                 <span>Whiteout</span>
               </button>

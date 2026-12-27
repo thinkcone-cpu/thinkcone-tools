@@ -1328,7 +1328,7 @@ function renderToolSpecificControls(tool, opts) {
           <p class="form-sublabel">Edit your document directly on the page:</p>
           <ul style="font-size: 0.82rem; color: var(--text-muted); padding-left: 18px; margin-top: 8px; line-height: 1.6;">
             <li><strong>Text:</strong> Click anywhere on page to type</li>
-            <li><strong>Whiteout:</strong> Drag to erase/redact text</li>
+            <li><strong>Whiteout:</strong> Drag to cover an area (hides it, does not delete it)</li>
             <li><strong>Draw:</strong> Freehand pencil annotations</li>
             <li><strong>Sign:</strong> Draw, type cursive, or upload</li>
             <li><strong>Shapes:</strong> Rectangles, circles, lines</li>
@@ -1419,19 +1419,19 @@ function renderToolSpecificControls(tool, opts) {
             <div class="radio-card ${opts.compressLevel === 'extreme' ? 'active' : ''}" data-set-opt="compressLevel" data-opt-val="extreme">
               <div class="radio-card-content">
                 <h4>Extreme Compression</h4>
-                <p>Maximum file size reduction with optimized raster rendering</p>
+                <p>Smallest file. Images are compressed hardest, with some visible quality loss</p>
               </div>
             </div>
             <div class="radio-card ${opts.compressLevel === 'recommended' ? 'active' : ''}" data-set-opt="compressLevel" data-opt-val="recommended">
               <div class="radio-card-content">
                 <h4>Recommended</h4>
-                <p>Balanced quality and reduction. Perfect for email attachments & uploads.</p>
+                <p>Balanced quality and size. Good for email and uploads</p>
               </div>
             </div>
             <div class="radio-card ${opts.compressLevel === 'less' ? 'active' : ''}" data-set-opt="compressLevel" data-opt-val="less">
               <div class="radio-card-content">
                 <h4>Less Compression</h4>
-                <p>High quality maintained, moderate stream optimization</p>
+                <p>Best image quality, smaller saving</p>
               </div>
             </div>
           </div>
