@@ -4670,3 +4670,7 @@ input, select, textarea {
 
 /* The back button was squeezed onto two lines on tool pages with a long description (Organize PDF). */
 .back-btn { flex-shrink: 0; white-space: nowrap; }
+
+/* Toast icons: the bright green and gold fail contrast on the light surface (about 2.5:1 and 1.6:1). */
+:root:not([data-theme='dark']) .toast [style*="color: var(--accent-green)"] { color: #047857 !important; }
+:root:not([data-theme='dark']) .toast [style*="color: var(--accent-gold)"] { color: #7a5f0c !important; }
