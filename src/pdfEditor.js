@@ -268,7 +268,7 @@ export class PdfEditor {
             </div>
             <div class="sub-ribbon-tip">
               <i data-lucide="info" style="width: 14px; height: 14px;"></i>
-              <span>Click and drag over any existing text or area to redact/erase it with whiteout</span>
+              <span>Drag over an area to cover it. This hides text visually but does not delete it, so do not rely on it for confidential data</span>
             </div>
           </div>
         `;
@@ -1398,21 +1398,25 @@ export class PdfEditor {
       viewport.addEventListener('mouseleave', finishAction);
     });
 
-    // Contenteditable input sync for text
-    this.container.querySelectorAll('.text-content-box').forEach(box => {
-      box.addEventListener('input', (e) => {
+    // Contenteditable sync for text boxes. Boxes are re-created whenever a page
+    // re-renders (editing existing text, adding text, undo/redo), so the listeners
+    // are delegated from the container once instead of being bound per box.
+    if (!this._textSyncBound) {
+      this._textSyncBound = true;
+      this.container.addEventListener('input', (e) => {
+        const box = e.target.closest && e.target.closest('.text-content-box');
+        if (!box) return;
         const itemEl = box.closest('.editor-annotation-item');
+        if (!itemEl) return;
         const id = itemEl.dataset.id;
         const pageIdx = parseInt(itemEl.dataset.pageIdx, 10);
-        const item = (this.pagesEdits[pageIdx] || []).find(it => it.id === id);
-        if (item) {
-          item.text = box.innerText;
-        }
+        const item = (this.pagesEdits[pageIdx] || []).find((it) => it.id === id);
+        if (item) item.text = box.innerText;
       });
-      box.addEventListener('blur', () => {
-        this.pushHistory();
+      this.container.addEventListener('focusout', (e) => {
+        if (e.target.closest && e.target.closest('.text-content-box')) this.pushHistory();
       });
-    });
+    }
   }
 
   /**

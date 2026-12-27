@@ -1,6 +1,5 @@
 import './style.css';
 import { createIcons, icons } from 'lucide';
-import confetti from 'canvas-confetti';
 import { TOOLS, TOOL_CATEGORIES } from './toolsData.js';
 import { accessManager } from './accessManager.js';
 import {
@@ -25,6 +24,8 @@ import {
   convertJpgToPng,
   applyPdfEdits,
   downloadFile,
+  isPdfEncrypted,
+  UserFacingError,
 } from './pdfEngine.js';
 import { PdfEditor } from './pdfEditor.js';
 
@@ -51,11 +52,13 @@ const state = {
     // split
     splitMode: 'all',
     splitRange: '1',
+    splitSelectedPages: [], // for 'selected' mode — array of 0-based page indices
     // compress
     compressLevel: 'recommended',
     // rotate
     rotateAngle: 90,
     rotateScope: 'all',
+    rotatePerPage: {}, // {pageIndex: angleDelta} for per-page rotation
     // organize (iLovePDF Style)
     pageOrder: [],
     organizePages: [],
@@ -66,6 +69,10 @@ const state = {
     // jpg-to-pdf
     orientation: 'portrait',
     imgMargin: 20,
+    imgAutoOrient: true,
+    imgCustomFilename: '',
+    // merge
+    mergeFilename: '',
     // watermark
     watermarkText: 'THINKCONE TOOLS',
     watermarkSize: 42,
@@ -77,6 +84,7 @@ const state = {
     pageNumberFormat: 'page_of_total',
     pageNumberPosition: 'bottom-center',
     pageNumberStart: 1,
+    skipFirstPageNum: false,
     // protect / unlock
     password: '',
     confirmPassword: '',
@@ -107,19 +115,26 @@ function showToast(message, type = 'info') {
   const root = document.getElementById('toast-root');
   if (!root) return;
   const toast = document.createElement('div');
-  toast.className = 'toast';
+  toast.className = `toast toast-${type}`;
+  toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  const icon = type === 'success' ? 'check-circle' : type === 'error' ? 'alert-circle' : 'info';
+  const color = type === 'success' ? 'var(--accent-green)' : type === 'error' ? '#dc2626' : 'var(--accent-gold)';
   toast.innerHTML = `
-    <i data-lucide="${type === 'success' ? 'check-circle' : 'info'}" style="color: ${type === 'success' ? 'var(--accent-green)' : 'var(--accent-gold)'}"></i>
-    <span>${message}</span>
+    <i data-lucide="${icon}" style="color: ${color}; flex-shrink: 0;"></i>
+    <span class="toast-message"></span>
+    <button class="toast-close" aria-label="Dismiss message">&times;</button>
   `;
+  toast.querySelector('.toast-message').textContent = message; // never inject file names as HTML
   root.appendChild(toast);
   createIcons({ icons, root: toast });
-  setTimeout(() => {
+  const dismiss = () => {
     toast.style.opacity = '0';
     toast.style.transform = 'translateY(10px)';
     toast.style.transition = 'all 0.3s ease';
     setTimeout(() => toast.remove(), 300);
-  }, 3500);
+  };
+  toast.querySelector('.toast-close').addEventListener('click', dismiss);
+  setTimeout(dismiss, type === 'error' ? 9000 : 3500);
 }
 
 /**
@@ -189,18 +204,11 @@ function renderApp() {
 
         <!-- Desktop & Laptop Navigation Bar -->
         <nav class="header-nav">
-          <a class="nav-link ${state.activeToolId === 'edit-pdf' ? 'active' : ''}" data-nav-tool="edit-pdf">
-            <span style="display: inline-flex; align-items: center; gap: 4px;">
-              <span style="color: var(--accent-gold); font-size: 0.9em;">★</span> PDF Editor
-            </span>
-          </a>
+          <a class="nav-link ${state.activeToolId === 'edit-pdf' ? 'active' : ''}" data-nav-tool="edit-pdf">PDF Editor</a>
           <a class="nav-link ${state.activeToolId === 'merge' ? 'active' : ''}" data-nav-tool="merge">Merge PDF</a>
-          <a class="nav-link ${state.activeToolId === 'organize' ? 'active' : ''}" data-nav-tool="organize">Organize PDF</a>
           <a class="nav-link ${state.activeToolId === 'split' ? 'active' : ''}" data-nav-tool="split">Split PDF</a>
           <a class="nav-link ${state.activeToolId === 'compress' ? 'active' : ''}" data-nav-tool="compress">Compress PDF</a>
-          <a class="nav-link ${state.activeToolId === 'pdf-to-jpg' ? 'active' : ''}" data-nav-tool="pdf-to-jpg">PDF to JPG</a>
-          <a class="nav-link ${state.activeToolId === 'png-to-jpg' ? 'active' : ''}" data-nav-tool="png-to-jpg">PNG to JPG</a>
-          <a class="nav-link ${state.activeToolId === 'jpg-to-png' ? 'active' : ''}" data-nav-tool="jpg-to-png">JPG to PNG</a>
+          <a class="nav-link ${state.activeToolId === 'protect' ? 'active' : ''}" data-nav-tool="protect">Protect PDF</a>
           <a class="nav-link ${state.currentView === 'home' ? 'active' : ''}" id="nav-all-tools">All Tools</a>
         </nav>
 
@@ -422,344 +430,123 @@ function toggleTheme() {
 /**
  * Render Home View (Hero, Search, Category Tabs, Tool Cards)
  */
-function renderHomeView() {
-  const filteredTools = TOOLS.filter((tool) => {
+function getFilteredTools() {
+  const q = state.searchQuery.trim().toLowerCase();
+  return TOOLS.filter((tool) => {
     const matchesCategory = state.activeCategory === 'all' || tool.category === state.activeCategory;
     const matchesSearch =
-      !state.searchQuery ||
-      tool.name.toLowerCase().includes(state.searchQuery.toLowerCase()) ||
-      tool.shortDesc.toLowerCase().includes(state.searchQuery.toLowerCase()) ||
-      tool.category.toLowerCase().includes(state.searchQuery.toLowerCase());
+      !q ||
+      tool.name.toLowerCase().includes(q) ||
+      tool.shortDesc.toLowerCase().includes(q) ||
+      tool.category.toLowerCase().includes(q);
     return matchesCategory && matchesSearch;
   });
+}
 
-  // Category counts
+/** Category tabs + tool grid. Re-rendered on its own so the search box keeps focus. */
+function renderHomeResults() {
+  const filteredTools = getFilteredTools();
   const categoryCounts = TOOL_CATEGORIES.reduce((acc, cat) => {
-    if (cat.id === 'all') {
-      acc[cat.id] = TOOLS.length;
-    } else {
-      acc[cat.id] = TOOLS.filter((t) => t.category === cat.id).length;
-    }
+    acc[cat.id] = cat.id === 'all' ? TOOLS.length : TOOLS.filter((t) => t.category === cat.id).length;
     return acc;
   }, {});
 
-  const isBrowsingAll = state.activeCategory === 'all' && !state.searchQuery;
-  const currentCatObj = TOOL_CATEGORIES.find((c) => c.id === state.activeCategory);
-  const activeTitle = state.searchQuery
-    ? `Search Results for "${state.searchQuery}"`
-    : currentCatObj
-    ? currentCatObj.name
-    : 'All Document Tools';
-
   return `
-    <!-- Responsive Hero Section -->
-    <section class="hero-section">
-      <div class="hero-brand-card">
-        <img src="/thinkcone-emblem-transparent.png" alt="Thinkcone Emblem" />
-        <div class="hero-brand-card-text">
-          <span>THINKCONE TOOLS</span>
-          <span class="gold-dot">•</span>
-          <span style="color: var(--accent-gold);">CENTRE OF THINKING</span>
-        </div>
-      </div>
+    <div class="th-tabs" role="tablist" aria-label="Tool categories">
+      ${TOOL_CATEGORIES.map(
+        (cat) => `
+        <button class="th-tab ${state.activeCategory === cat.id ? 'active' : ''}" data-cat-id="${cat.id}" role="tab" aria-selected="${state.activeCategory === cat.id}">
+          ${cat.name} <span class="th-tab-count">${categoryCounts[cat.id] || 0}</span>
+        </button>`
+      ).join('')}
+    </div>
 
-      <h1 class="hero-title">
-        Every tool you need to work with PDFs & Images, <span class="accent-highlight">in one place</span>
-      </h1>
-      <p class="hero-subtitle">
-        100% Free, Private & Instant. Merge, split, compress, convert, rotate, and secure documents directly inside your browser with zero server uploads.
+    <p class="th-status" aria-live="polite">
+      ${
+        state.searchQuery
+          ? `${filteredTools.length} ${filteredTools.length === 1 ? 'tool' : 'tools'} matching “${escapeHtml(state.searchQuery)}”`
+          : `${filteredTools.length} ${filteredTools.length === 1 ? 'tool' : 'tools'}`
+      }
+    </p>
+
+    <div class="th-grid">
+      ${
+        filteredTools.length > 0
+          ? filteredTools
+              .map(
+                (tool) => `
+        <button type="button" class="th-card" data-tool-card-id="${tool.id}" style="--tc: ${tool.color}; --tc-bg: ${tool.bgColor};">
+          <span class="th-card-icon"><i data-lucide="${tool.icon}" style="width: 24px; height: 24px;"></i></span>
+          <span class="th-card-body">
+            <span class="th-card-name">${tool.name}</span>
+            <span class="th-card-desc">${tool.shortDesc}</span>
+          </span>
+        </button>`
+              )
+              .join('')
+          : `
+        <div class="empty-tools-state th-empty">
+          <h3>No matching tools</h3>
+          <p>Nothing matches “${escapeHtml(state.searchQuery)}”. Try a different word, such as “merge”, “compress” or “JPG”.</p>
+          <button class="btn-primary" id="reset-search-btn" style="margin-top: 14px;">
+            <span>Show all tools</span>
+          </button>
+        </div>`
+      }
+    </div>
+  `;
+}
+
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function renderHomeView() {
+  return `
+    <section class="th-hero">
+      <h1 class="th-title">Free PDF &amp; image tools</h1>
+      <p class="th-sub">
+        Merge, split, compress, edit and convert your files. Everything runs in your browser, so your documents are never uploaded.
       </p>
-
-      <!-- Trust Badges Row -->
-      <div class="hero-trust-row">
-        <div class="hero-trust-pill">
-          <i data-lucide="shield-check" style="width: 14px; height: 14px; color: var(--accent-green);"></i>
-          <span>100% Private (Zero Uploads)</span>
-        </div>
-        <div class="hero-trust-pill">
-          <i data-lucide="zap" style="width: 14px; height: 14px; color: var(--accent-gold);"></i>
-          <span>Instant In-Browser Speed</span>
-        </div>
-        <div class="hero-trust-pill">
-          <i data-lucide="sparkles" style="width: 14px; height: 14px; color: #0284c7;"></i>
-          <span>14+ Essential Tools</span>
-        </div>
-        <div class="hero-trust-pill">
-          <i data-lucide="monitor-smartphone" style="width: 14px; height: 14px; color: #10b981;"></i>
-          <span>Desktop, Laptop & Mobile</span>
-        </div>
-      </div>
-
-      <!-- Responsive Search Box -->
-      <div class="search-box-container">
-        <div class="search-input-wrapper">
-          <i data-lucide="search" class="search-input-icon" style="width: 20px; height: 20px;"></i>
-          <input
-            type="text"
-            id="tool-search-input"
-            class="search-tools-input"
-            placeholder="Search tools (e.g. merge, compress, PNG to JPG, watermark...)"
-            value="${state.searchQuery}"
-            autocomplete="off"
-          />
-          ${
-            state.searchQuery
-              ? `<button class="search-clear-btn" id="search-clear-btn" title="Clear search" aria-label="Clear search"><i data-lucide="x" style="width: 16px; height: 16px;"></i></button>`
-              : `<span class="search-shortcut-badge"><kbd>/</kbd></span>`
-          }
-        </div>
-
-        <!-- Quick Trending Search Tags -->
-        <div class="search-quick-tags">
-          <span class="quick-tags-label">Quick find:</span>
-          ${['Merge', 'Compress', 'PNG to JPG', 'JPG to PNG', 'PDF to JPG', 'Split', 'Watermark']
-            .map(
-              (tag) => `
-            <button class="quick-tag-chip" data-quick-search="${tag}">${tag}</button>
-          `
-            )
-            .join('')}
-        </div>
-      </div>
-
-      <!-- Responsive Category Filter Tabs with Counts -->
-      <div class="category-tabs-wrapper">
-        <div class="category-tabs" id="category-tabs-scroll">
-          ${TOOL_CATEGORIES.map(
-            (cat) => `
-            <button class="cat-tab-btn ${state.activeCategory === cat.id ? 'active' : ''}" data-cat-id="${cat.id}">
-              <span>${cat.name}</span>
-              <span class="cat-count-badge">${categoryCounts[cat.id] || 0}</span>
-            </button>
-          `
-          ).join('')}
-        </div>
+      <div class="th-search">
+        <i data-lucide="search" class="th-search-icon" style="width: 20px; height: 20px;"></i>
+        <input
+          type="search"
+          id="tool-search-input"
+          class="th-search-input"
+          placeholder="Search ${TOOLS.length} tools: merge, compress, PNG to JPG..."
+          aria-label="Search tools"
+          value="${escapeHtml(state.searchQuery)}"
+          autocomplete="off"
+        />
+        <span class="th-kbd" aria-hidden="true"><kbd>/</kbd></span>
       </div>
     </section>
 
-    <!-- Popular Featured Workflows (Desktop & Mobile) -->
-    ${
-      isBrowsingAll
-        ? `
-      <section class="popular-workflows-section">
-        <div class="section-inner">
-        <div class="section-header-row">
-          <div class="section-header-row-title">
-            <i data-lucide="flame" style="width: 20px; height: 20px; color: var(--accent-gold);"></i>
-            <h2 class="section-title-md">Most Popular Workflows</h2>
-          </div>
-          <span class="section-tag-pill">Instant 1-Click Launch</span>
-        </div>
+    <section class="th-results" id="home-results">
+      ${renderHomeResults()}
+    </section>
 
-        <div class="popular-workflows-grid">
-          <div class="workflow-card" data-workflow-launch="merge">
-            <div class="workflow-icon-wrap" style="background: rgba(0, 80, 67, 0.12); color: #005043;">
-              <i data-lucide="layers" style="width: 24px; height: 24px;"></i>
-            </div>
-            <div class="workflow-content">
-              <h4>Merge PDF Files</h4>
-              <p>Combine multiple lecture notes, dissertations, and reports into a single unified PDF.</p>
-              <div class="workflow-action">
-                <span>Start Merge</span>
-                <i data-lucide="arrow-right" style="width: 14px; height: 14px;"></i>
-              </div>
-            </div>
-          </div>
-
-          <div class="workflow-card" data-workflow-launch="compress">
-            <div class="workflow-icon-wrap" style="background: rgba(16, 185, 129, 0.12); color: #10b981;">
-              <i data-lucide="minimize-2" style="width: 24px; height: 24px;"></i>
-            </div>
-            <div class="workflow-content">
-              <h4>Compress PDF</h4>
-              <p>Reduce document file size up to 85% while keeping maximal visual clarity for uploads.</p>
-              <div class="workflow-action">
-                <span>Compress Now</span>
-                <i data-lucide="arrow-right" style="width: 14px; height: 14px;"></i>
-              </div>
-            </div>
-          </div>
-
-          <div class="workflow-card" data-workflow-launch="png-to-jpg">
-            <div class="workflow-icon-wrap" style="background: rgba(2, 132, 199, 0.12); color: #0284c7;">
-              <i data-lucide="image" style="width: 24px; height: 24px;"></i>
-            </div>
-            <div class="workflow-content">
-              <h4>PNG to JPG Converter</h4>
-              <p>Batch convert transparent PNGs to JPG with custom quality control and background fill.</p>
-              <div class="workflow-action">
-                <span>Convert Images</span>
-                <i data-lucide="arrow-right" style="width: 14px; height: 14px;"></i>
-              </div>
-            </div>
-          </div>
-
-          <div class="workflow-card" data-workflow-launch="pdf-to-jpg">
-            <div class="workflow-icon-wrap" style="background: rgba(220, 189, 84, 0.16); color: #b89828;">
-              <i data-lucide="file-image" style="width: 24px; height: 24px;"></i>
-            </div>
-            <div class="workflow-content">
-              <h4>PDF to JPG Extraction</h4>
-              <p>Extract high-resolution diagram pages and slides into crisp JPG images or ZIP.</p>
-              <div class="workflow-action">
-                <span>Extract Pages</span>
-                <i data-lucide="arrow-right" style="width: 14px; height: 14px;"></i>
-              </div>
-            </div>
-          </div>
-        </div>
-        </div>
-      </section>
-      `
-        : ''
-    }
-
-    <!-- Tools Catalog Grid -->
-    <section class="tools-grid-section">
-      <div class="tools-grid-header">
+    <section class="th-why" aria-label="Why use Thinkcone Tools">
+      <div class="th-why-item">
+        <i data-lucide="shield-check" style="width: 24px; height: 24px;"></i>
         <div>
-          <h2 class="tools-grid-title">${activeTitle}</h2>
-          <p class="tools-grid-subtitle">
-            ${
-              state.searchQuery
-                ? `Found ${filteredTools.length} matching tools for your search query.`
-                : 'Select any tool to start processing files privately in your browser.'
-            }
-          </p>
-        </div>
-        <div class="tools-count-pill">
-          ${filteredTools.length} ${filteredTools.length === 1 ? 'Tool' : 'Tools'}
+          <h3>Private by design</h3>
+          <p>Files are processed on your device and never sent to a server.</p>
         </div>
       </div>
-
-      <div class="tools-grid">
-        ${
-          filteredTools.length > 0
-            ? filteredTools
-                .map(
-                  (tool) => `
-            <div class="tool-card" data-tool-card-id="${tool.id}" style="--card-theme-color: ${tool.color}">
-              <div class="tool-card-accent-bar" style="background: ${tool.color};"></div>
-              <div class="tool-card-top">
-                <div class="tool-icon-wrapper" style="background: ${tool.bgColor}; color: ${tool.color};">
-                  <i data-lucide="${tool.icon}" style="width: 26px; height: 26px;"></i>
-                </div>
-                ${
-                  tool.badge
-                    ? `<span class="tool-badge ${
-                        tool.badge.includes('Popular') || tool.badge.includes('Seal') || tool.badge.includes('Lossless')
-                          ? 'popular'
-                          : ''
-                      }">${tool.badge}</span>`
-                    : ''
-                }
-              </div>
-              <h3 class="tool-name">${tool.name}</h3>
-              <p class="tool-description">${tool.shortDesc}</p>
-              <div class="tool-card-footer">
-                <span class="tool-action-label">
-                  Launch Tool <i data-lucide="arrow-right" style="width: 14px; height: 14px;"></i>
-                </span>
-                <span class="tool-format-indicator">${tool.accept.replace('application/', '').replace('image/', '')}</span>
-              </div>
-            </div>
-          `
-                )
-                .join('')
-            : `
-            <div class="empty-tools-state">
-              <div class="empty-icon-circle">
-                <i data-lucide="search-x" style="width: 44px; height: 44px; color: var(--text-muted);"></i>
-              </div>
-              <h3>No matching tools found</h3>
-              <p>We couldn't find any tool matching "${state.searchQuery}". Try a different keyword or reset filters.</p>
-              <button class="btn-primary" id="reset-search-btn" style="margin-top: 14px;">
-                <i data-lucide="refresh-cw" style="width: 16px; height: 16px;"></i>
-                <span>Reset All Filters</span>
-              </button>
-            </div>
-          `
-        }
-      </div>
-    </section>
-
-    <!-- Why Thinkcone Tools Feature Showcase Section -->
-    <section class="features-showcase-section">
-      <div class="section-inner">
-      <div class="section-subheading-group">
-        <span class="section-eyebrow">Why Thinkcone Tools</span>
-        <h2 class="section-main-heading">Engineered for Absolute Privacy & High-Speed Productivity</h2>
-        <p class="section-desc">
-          No cloud uploads. No registration barriers. All tools run 100% locally in your browser memory with professional precision.
-        </p>
-      </div>
-
-      <div class="features-grid">
-        <div class="feature-card">
-          <div class="feature-icon-box" style="background: rgba(0, 80, 67, 0.12); color: #005043;">
-            <i data-lucide="shield-check" style="width: 28px; height: 28px;"></i>
-          </div>
-          <h3>100% Client-Side Privacy</h3>
-          <p>
-            Your documents and images are never transmitted to any external server or cloud storage. Files are processed entirely inside your browser's private memory sandbox.
-          </p>
-          <div class="feature-badge">
-            <i data-lucide="lock" style="width: 13px; height: 13px;"></i> Zero Cloud Logging
-          </div>
-        </div>
-
-        <div class="feature-card">
-          <div class="feature-icon-box" style="background: rgba(220, 189, 84, 0.16); color: #b89828;">
-            <i data-lucide="zap" style="width: 28px; height: 28px;"></i>
-          </div>
-          <h3>Zero Wait Queue Latency</h3>
-          <p>
-            Avoid painful upload progress bars and server queue waits. Powered by WebAssembly and Canvas vector graphics, conversions finish in milliseconds.
-          </p>
-          <div class="feature-badge">
-            <i data-lucide="gauge" style="width: 13px; height: 13px;"></i> Native Browser Speed
-          </div>
-        </div>
-
-        <div class="feature-card">
-          <div class="feature-icon-box" style="background: rgba(2, 132, 199, 0.12); color: #0284c7;">
-            <i data-lucide="monitor-smartphone" style="width: 28px; height: 28px;"></i>
-          </div>
-          <h3>Desktop, Laptop & Mobile Ready</h3>
-          <p>
-            Designed with fluid responsiveness. Work on your 4K workstation, 13" laptop, iPad tablet, or smartphone without installing bulky software or apps.
-          </p>
-          <div class="feature-badge">
-            <i data-lucide="sparkles" style="width: 13px; height: 13px;"></i> Full Multi-Screen Support
-          </div>
+      <div class="th-why-item">
+        <i data-lucide="badge-check" style="width: 24px; height: 24px;"></i>
+        <div>
+          <h3>Free, no account</h3>
+          <p>No sign-up, no daily limits and no watermark added to your files.</p>
         </div>
       </div>
-      </div>
-    </section>
-
-    <!-- 3-Step Workflow Guide -->
-    <section class="steps-section">
-      <div class="section-subheading-group">
-        <span class="section-eyebrow">How It Works</span>
-        <h2 class="section-main-heading">Simple 3-Step Workflow</h2>
-        <p class="section-desc">Process any document or image in under 5 seconds.</p>
-      </div>
-
-      <div class="steps-grid">
-        <div class="step-card">
-          <div class="step-num">01</div>
-          <h4>Select or Drop Files</h4>
-          <p>Drag and drop your PDF or image files directly onto the stage, or click to browse from your device.</p>
-        </div>
-        <div class="step-card">
-          <div class="step-num">02</div>
-          <h4>Configure Parameters</h4>
-          <p>Adjust compression levels, rotation angles, watermarks, page ordering, or image quality sliders.</p>
-        </div>
-        <div class="step-card">
-          <div class="step-num">03</div>
-          <h4>Instant Local Download</h4>
-          <p>Download the optimized output file directly, or grab a convenient ZIP bundle for multi-file batches.</p>
+      <div class="th-why-item">
+        <i data-lucide="monitor-smartphone" style="width: 24px; height: 24px;"></i>
+        <div>
+          <h3>Works on any device</h3>
+          <p>Use it on a computer, tablet or phone, in any modern browser.</p>
         </div>
       </div>
     </section>
@@ -797,7 +584,7 @@ function renderToolStudioView() {
         </div>
       </div>
 
-      <div class="studio-layout ${isEditor ? 'editor-full-mode' : ''}" style="${isEditor ? 'grid-template-columns: 1fr; gap: 0;' : ''}">
+      <div class="studio-layout ${isEditor ? 'editor-full-mode' : ''}" style="${isEditor ? 'grid-template-columns: minmax(0, 1fr); gap: 0;' : ''}">
         <!-- Interactive Stage -->
         <div class="studio-stage ${isEditor ? 'editor-stage-full' : ''}" id="studio-stage-container" style="${isEditor ? 'padding: 0; background: transparent; border: none; box-shadow: none;' : ''}">
           ${renderStudioStageContent(tool)}
@@ -1141,9 +928,11 @@ function renderStudioStageContent(tool) {
           </div>
           ${
             state.result.originalSize && state.result.compressedSize
-              ? `<div class="metric-pill" style="color: var(--accent-green); font-weight: 800;">
-                   Saved ${state.result.savedPercent}% (${formatBytes(state.result.originalSize - state.result.compressedSize)})
-                 </div>`
+              ? state.result.savedPercent > 0
+                ? `<div class="metric-pill" style="color: var(--accent-green); font-weight: 800;">
+                     ${formatBytes(state.result.originalSize)} → ${formatBytes(state.result.compressedSize)} · Saved ${state.result.savedPercent}%
+                   </div>`
+                : `<div class="metric-pill">${formatBytes(state.result.originalSize)} · No reduction possible</div>`
               : ''
           }
           ${
@@ -1157,6 +946,8 @@ function renderStudioStageContent(tool) {
               : ''
           }
         </div>
+
+        ${state.result.note ? `<p class="result-note">${state.result.note}</p>` : ''}
 
         <button class="download-cta-btn" id="result-download-btn">
           <i data-lucide="download" style="width: 22px; height: 22px;"></i>
@@ -1497,7 +1288,8 @@ function renderStudioStageContent(tool) {
  * Render Studio Sidebar Options
  */
 function renderStudioSidebarContent(tool) {
-  const hasFiles = state.selectedFiles.length > 0;
+  const minFiles = tool.id === 'merge' ? 2 : 1;
+  const hasFiles = state.selectedFiles.length >= minFiles;
   const opts = state.toolOptions;
 
   return `
@@ -1506,24 +1298,21 @@ function renderStudioSidebarContent(tool) {
     <!-- Dynamic options per tool -->
     ${renderToolSpecificControls(tool, opts)}
 
-    <!-- 100% Free Guarantee Card -->
-    <div style="padding: 14px; background: var(--bg-subtle); border-radius: var(--radius-md); border: 1px solid var(--border-subtle);">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-        <span style="font-size: 0.82rem; font-weight: 700; color: var(--text-main);">Access Status</span>
-        <span style="font-size: 0.82rem; font-weight: 800; color: #10b981; display: flex; align-items: center; gap: 4px;">
-          <i data-lucide="check-circle" style="width: 14px; height: 14px;"></i> 100% Free
-        </span>
-      </div>
-      <p style="font-size: 0.78rem; color: var(--text-muted); line-height: 1.45;">
-        Unlimited document and image operations. Zero account, sign-up, or login needed.
-      </p>
-    </div>
+    <p class="sidebar-privacy">
+      <i data-lucide="lock" style="width: 14px; height: 14px;"></i>
+      Your files stay on this device. Nothing is uploaded.
+    </p>
 
     <!-- Main Execution Button -->
     <button class="execute-action-btn" id="execute-tool-action-btn" ${!hasFiles || state.isProcessing ? 'disabled' : ''}>
       <span>${tool.actionButtonText}</span>
       <i data-lucide="arrow-right" style="width: 18px; height: 18px;"></i>
     </button>
+    ${
+      !hasFiles && state.selectedFiles.length > 0
+        ? `<p class="sidebar-hint">Add at least ${minFiles} PDF files to continue.</p>`
+        : ''
+    }
   `;
 }
 
@@ -1561,6 +1350,11 @@ function renderToolSpecificControls(tool, opts) {
           <span class="form-label">Order of Assembly</span>
           <p class="form-sublabel">Documents will be combined from top to bottom. Use the arrow buttons on the left to reorder.</p>
         </div>
+        <div class="form-group">
+          <label class="form-label">Output Filename (optional)</label>
+          <input type="text" class="form-input" id="merge-filename-input" placeholder="merged-document" value="${opts.mergeFilename}" />
+          <span class="form-sublabel">Leave blank to use a default name</span>
+        </div>
       `;
 
     case 'split':
@@ -1571,29 +1365,50 @@ function renderToolSpecificControls(tool, opts) {
             <div class="radio-card ${opts.splitMode === 'all' ? 'active' : ''}" data-set-opt="splitMode" data-opt-val="all">
               <div class="radio-card-content">
                 <h4>Extract all pages</h4>
-                <p>Splits every page into a separate PDF file (bundled into a ZIP)</p>
+                <p>Splits every page into a separate PDF file (bundled as ZIP)</p>
+              </div>
+            </div>
+            <div class="radio-card ${opts.splitMode === 'selected' ? 'active' : ''}" data-set-opt="splitMode" data-opt-val="selected">
+              <div class="radio-card-content">
+                <h4>Select pages</h4>
+                <p>Click thumbnails below to pick which pages to extract</p>
               </div>
             </div>
             <div class="radio-card ${opts.splitMode === 'range' ? 'active' : ''}" data-set-opt="splitMode" data-opt-val="range">
               <div class="radio-card-content">
                 <h4>Custom page range</h4>
-                <p>Extract only specific pages into a single document</p>
+                <p>Type page numbers or ranges to extract into one PDF</p>
               </div>
             </div>
           </div>
         </div>
 
-        ${
-          opts.splitMode === 'range'
-            ? `
+        ${opts.splitMode === 'selected' ? `
+          <div class="form-group">
+            <label class="form-label">Click pages to select / deselect</label>
+            <p class="form-sublabel" style="margin-bottom:8px;">
+              <strong>${opts.splitSelectedPages.length}</strong> page${opts.splitSelectedPages.length !== 1 ? 's' : ''} selected
+            </p>
+            <div id="split-page-grid" class="split-page-grid">
+              ${(state.thumbnails || []).map((thumb, i) => `
+                <div class="split-page-card ${opts.splitSelectedPages.includes(i) ? 'selected' : ''}" data-split-page="${i}">
+                  <img src="${thumb}" alt="Page ${i+1}" />
+                  <div class="split-page-num">Page ${i + 1}</div>
+                  ${opts.splitSelectedPages.includes(i) ? '<div class="split-check">✓</div>' : ''}
+                </div>
+              `).join('')}
+              ${(state.thumbnails || []).length === 0 ? '<p style="color:var(--text-muted);font-size:0.85rem;">Loading thumbnails…</p>' : ''}
+            </div>
+          </div>
+        ` : ''}
+
+        ${opts.splitMode === 'range' ? `
           <div class="form-group">
             <label class="form-label">Pages to extract</label>
             <input type="text" class="form-input" id="split-range-input" placeholder="e.g. 1-2, 3" value="${opts.splitRange}" />
-            <span class="form-sublabel">Example: 1-2, 3 will extract pages 1, 2, and 3</span>
+            <span class="form-sublabel">Example: 1-2, 3 extracts pages 1, 2, and 3 as one PDF</span>
           </div>
-        `
-            : ''
-        }
+        ` : ''}
       `;
 
     case 'compress':
@@ -1642,11 +1457,50 @@ function renderToolSpecificControls(tool, opts) {
 
         <div class="form-group">
           <label class="form-label">Scope</label>
-          <select class="form-select" id="rotate-scope-select">
-            <option value="all" ${opts.rotateScope === 'all' ? 'selected' : ''}>Rotate all pages</option>
-            <option value="first" ${opts.rotateScope === 'first' ? 'selected' : ''}>Rotate first page only</option>
-          </select>
+          <div class="radio-group-cards">
+            <div class="radio-card ${opts.rotateScope === 'all' ? 'active' : ''}" data-set-opt="rotateScope" data-opt-val="all">
+              <div class="radio-card-content">
+                <h4>All pages</h4>
+                <p>Apply chosen rotation to every page</p>
+              </div>
+            </div>
+            <div class="radio-card ${opts.rotateScope === 'perpage' ? 'active' : ''}" data-set-opt="rotateScope" data-opt-val="perpage">
+              <div class="radio-card-content">
+                <h4>Per-page control</h4>
+                <p>Use ↺ ↻ buttons on each page thumbnail below</p>
+              </div>
+            </div>
+            <div class="radio-card ${opts.rotateScope === 'first' ? 'active' : ''}" data-set-opt="rotateScope" data-opt-val="first">
+              <div class="radio-card-content">
+                <h4>First page only</h4>
+                <p>Rotate only the first page</p>
+              </div>
+            </div>
+          </div>
         </div>
+
+        ${opts.rotateScope === 'perpage' && (state.thumbnails || []).length > 0 ? `
+          <div class="form-group">
+            <label class="form-label">Click ↺ ↻ to rotate each page</label>
+            <div class="rotate-page-grid">
+              ${(state.thumbnails || []).map((thumb, i) => {
+                const delta = opts.rotatePerPage[i] || 0;
+                return `
+                  <div class="rotate-page-card" data-rotate-pg="${i}">
+                    <div class="rotate-page-thumb-wrap">
+                      <img src="${thumb}" alt="Page ${i+1}" style="transform: rotate(${delta}deg); transition: transform 0.2s;" />
+                    </div>
+                    <div class="rotate-page-label">Page ${i + 1}${delta ? ' ('+delta+'°)' : ''}</div>
+                    <div class="rotate-page-btns">
+                      <button class="btn-icon-sm" data-per-rot-left="${i}" title="Rotate left 90°">↺</button>
+                      <button class="btn-icon-sm" data-per-rot-right="${i}" title="Rotate right 90°">↻</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        ` : ''}
       `;
 
     case 'organize':
@@ -1694,19 +1548,40 @@ function renderToolSpecificControls(tool, opts) {
       return `
         <div class="form-group">
           <label class="form-label">Page Orientation</label>
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-            <button class="btn-outline ${opts.orientation === 'portrait' ? 'active' : ''}" data-set-opt="orientation" data-opt-val="portrait" style="padding: 10px;">Portrait</button>
-            <button class="btn-outline ${opts.orientation === 'landscape' ? 'active' : ''}" data-set-opt="orientation" data-opt-val="landscape" style="padding: 10px;">Landscape</button>
+          <div class="radio-group-cards">
+            <div class="radio-card ${opts.orientation === 'auto' ? 'active' : ''}" data-set-opt="orientation" data-opt-val="auto">
+              <div class="radio-card-content">
+                <h4>Auto (Recommended)</h4>
+                <p>Each image fits its own page — portrait images get portrait pages, wide images get landscape pages</p>
+              </div>
+            </div>
+            <div class="radio-card ${opts.orientation === 'portrait' ? 'active' : ''}" data-set-opt="orientation" data-opt-val="portrait">
+              <div class="radio-card-content">
+                <h4>Portrait</h4>
+                <p>All pages are portrait orientation (tall)</p>
+              </div>
+            </div>
+            <div class="radio-card ${opts.orientation === 'landscape' ? 'active' : ''}" data-set-opt="orientation" data-opt-val="landscape">
+              <div class="radio-card-content">
+                <h4>Landscape</h4>
+                <p>All pages are landscape orientation (wide)</p>
+              </div>
+            </div>
           </div>
         </div>
 
         <div class="form-group">
           <label class="form-label">Page Margins</label>
           <select class="form-select" id="img-margin-select">
-            <option value="0" ${opts.imgMargin === 0 ? 'selected' : ''}>No Margin (Full Bleed)</option>
-            <option value="20" ${opts.imgMargin === 20 ? 'selected' : ''}>Small Margin (20pt)</option>
-            <option value="40" ${opts.imgMargin === 40 ? 'selected' : ''}>Large Margin (40pt)</option>
+            <option value="0" ${opts.imgMargin == 0 ? 'selected' : ''}>No Margin (Full Bleed)</option>
+            <option value="20" ${opts.imgMargin == 20 ? 'selected' : ''}>Small Margin (20pt)</option>
+            <option value="40" ${opts.imgMargin == 40 ? 'selected' : ''}>Large Margin (40pt)</option>
           </select>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Output Filename (optional)</label>
+          <input type="text" class="form-input" id="img-custom-filename-input" placeholder="images-to-pdf" value="${opts.imgCustomFilename}" />
         </div>
       `;
 
@@ -1771,23 +1646,49 @@ function renderToolSpecificControls(tool, opts) {
 
         <div class="form-group">
           <label class="form-label">Position</label>
-          <select class="form-select" id="page-num-pos-select">
-            <option value="bottom-center" ${opts.pageNumberPosition === 'bottom-center' ? 'selected' : ''}>Bottom Center</option>
-            <option value="bottom-right" ${opts.pageNumberPosition === 'bottom-right' ? 'selected' : ''}>Bottom Right</option>
-            <option value="bottom-left" ${opts.pageNumberPosition === 'bottom-left' ? 'selected' : ''}>Bottom Left</option>
-            <option value="top-center" ${opts.pageNumberPosition === 'top-center' ? 'selected' : ''}>Top Center</option>
-            <option value="top-right" ${opts.pageNumberPosition === 'top-right' ? 'selected' : ''}>Top Right</option>
-          </select>
+          <div class="page-num-pos-grid">
+            ${[
+              { val: 'top-left',     label: '↖ Top Left' },
+              { val: 'top-center',   label: '↑ Top Center' },
+              { val: 'top-right',    label: '↗ Top Right' },
+              { val: 'bottom-left',  label: '↙ Bottom Left' },
+              { val: 'bottom-center',label: '↓ Bottom Center' },
+              { val: 'bottom-right', label: '↘ Bottom Right' },
+            ].map(p => `
+              <button class="btn-outline pos-btn ${opts.pageNumberPosition === p.val ? 'active' : ''}"
+                data-set-opt="pageNumberPosition" data-opt-val="${p.val}"
+                style="font-size:0.78rem; padding: 8px 4px;">
+                ${p.label}
+              </button>
+            `).join('')}
+          </div>
         </div>
 
         <div class="form-group">
           <label class="form-label">First Page Number</label>
           <input type="number" class="form-input" id="page-num-start-input" min="1" value="${opts.pageNumberStart}" />
         </div>
+
+        <div class="form-group">
+          <label class="form-label toggle-row" style="display:flex; align-items:center; gap:10px; cursor:pointer;">
+            <input type="checkbox" id="skip-first-page-check" ${opts.skipFirstPageNum ? 'checked' : ''} style="width:18px; height:18px; accent-color: var(--primary);" />
+            Skip first page (cover page)
+          </label>
+          <span class="form-sublabel">Numbers will start from page 2 onward</span>
+        </div>
       `;
 
     case 'protect':
       return `
+        <div class="form-group" style="background: rgba(220,189,84,0.12); border: 1px solid var(--accent-gold); border-radius: var(--radius-md); padding: 12px 14px; margin-bottom: 4px;">
+          <div style="display:flex; align-items:flex-start; gap:8px;">
+            <i data-lucide="alert-triangle" style="width:16px; height:16px; color: var(--accent-gold); flex-shrink:0; margin-top:2px;"></i>
+            <p style="font-size:0.8rem; color: var(--text-main); margin:0; line-height:1.5;">
+              <strong>Note:</strong> This tool applies metadata-level protection via open PDF standards.
+              For AES-256 encryption, use Adobe Acrobat or a native PDF reader.
+            </p>
+          </div>
+        </div>
         <div class="form-group">
           <label class="form-label">Set Password</label>
           <input type="password" class="form-input" id="protect-password-input" placeholder="Enter secure password" value="${opts.password}" />
@@ -2015,11 +1916,45 @@ async function loadSamplePdf() {
 /**
  * Handle File Selection
  */
+function fileMatchesAccept(file, accept) {
+  const name = file.name.toLowerCase();
+  const type = (file.type || '').toLowerCase();
+  return accept
+    .split(',')
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean)
+    .some((p) => (p.startsWith('.') ? name.endsWith(p) : p.endsWith('/*') ? type.startsWith(p.slice(0, -1)) : type === p));
+}
+
 async function handleFilesSelected(fileList) {
   const tool = TOOLS.find((t) => t.id === state.activeToolId);
-  const files = Array.from(fileList);
+  let files = Array.from(fileList);
 
   if (files.length === 0) return;
+
+  // Keep only files this tool can process, and tell the customer about the rest.
+  if (tool) {
+    const wrongType = [];
+    const locked = [];
+    const usable = [];
+    for (const f of files) {
+      if (!fileMatchesAccept(f, tool.accept)) {
+        wrongType.push(f.name);
+        continue;
+      }
+      const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+      if (isPdf && tool.id !== 'unlock' && (await isPdfEncrypted(f))) {
+        locked.push(f.name);
+        continue;
+      }
+      usable.push(f);
+    }
+    const kind = tool.accept.includes('.pdf') ? 'PDF files' : 'image files of the right format';
+    if (wrongType.length) showToast(`${tool.name} only accepts ${kind}. Skipped: ${wrongType.join(', ')}`, 'error');
+    if (locked.length) showToast(`Password-protected PDF skipped: ${locked.join(', ')}. Use the Unlock PDF tool first.`, 'error');
+    files = usable;
+    if (files.length === 0) return;
+  }
 
   if (tool && tool.id === 'organize') {
     await handleOrganizeFilesSelected(files);
@@ -2088,6 +2023,10 @@ async function handleFilesSelected(fileList) {
 async function executeTool() {
   const tool = TOOLS.find((t) => t.id === state.activeToolId);
   if (!tool || state.selectedFiles.length === 0) return;
+  if (tool.id === 'merge' && state.selectedFiles.length < 2) {
+    showToast('Add at least two PDF files to merge.', 'error');
+    return;
+  }
 
   state.isProcessing = true;
   state.progress = 10;
@@ -2119,32 +2058,48 @@ async function executeTool() {
         break;
 
       case 'merge':
-        result = await mergePdfs(state.selectedFiles, onProgress);
+        result = await mergePdfs(state.selectedFiles, onProgress, {
+          filename: state.toolOptions.mergeFilename || '',
+        });
         break;
 
-      case 'split':
-        result = await splitPdf(
-          file,
-          {
-            mode: state.toolOptions.splitMode,
-            range: state.toolOptions.splitRange,
-          },
-          onProgress
-        );
+      case 'split': {
+        const splitOpts = {
+          mode: state.toolOptions.splitMode,
+          range: state.toolOptions.splitRange,
+        };
+        if (state.toolOptions.splitMode === 'selected') {
+          if (!state.toolOptions.splitSelectedPages || state.toolOptions.splitSelectedPages.length === 0) {
+            showToast('Please select at least one page to extract.', 'error');
+            state.isProcessing = false;
+            renderApp();
+            return;
+          }
+          splitOpts.selectedPages = state.toolOptions.splitSelectedPages;
+        }
+        result = await splitPdf(file, splitOpts, onProgress);
         break;
+      }
 
       case 'compress':
         result = await compressPdf(file, state.toolOptions.compressLevel, onProgress);
         break;
 
-      case 'rotate':
+      case 'rotate': {
+        let rotScope = state.toolOptions.rotateScope === 'all' ? 'all' : '1';
+        let rotPerPage = null;
+        if (state.toolOptions.rotateScope === 'perpage') {
+          rotPerPage = state.toolOptions.rotatePerPage || {};
+        }
         result = await rotatePdf(
           file,
           state.toolOptions.rotateAngle,
-          state.toolOptions.rotateScope === 'all' ? 'all' : '1',
-          onProgress
+          rotScope,
+          onProgress,
+          rotPerPage
         );
         break;
+      }
 
       case 'organize': {
         const pages = state.toolOptions.organizePages;
@@ -2173,6 +2128,7 @@ async function executeTool() {
           {
             orientation: state.toolOptions.orientation,
             margin: parseInt(state.toolOptions.imgMargin, 10),
+            filename: state.toolOptions.imgCustomFilename || '',
           },
           onProgress
         );
@@ -2205,6 +2161,7 @@ async function executeTool() {
             position: state.toolOptions.pageNumberPosition,
             fontSize: 11,
             startNum: state.toolOptions.pageNumberStart,
+            skipFirstPage: state.toolOptions.skipFirstPageNum,
           },
           onProgress
         );
@@ -2242,20 +2199,17 @@ async function executeTool() {
     state.result = result;
     renderApp();
 
-    // Trigger celebration confetti in Thinkcone Gold and Green!
-    confetti({
-      particleCount: 85,
-      spread: 75,
-      origin: { y: 0.6 },
-      colors: ['#005043', '#dcbd54', '#10b981', '#ffffff'],
-    });
-
     showToast('Success! File ready for download.', 'success');
   } catch (err) {
     console.error('Operation error:', err);
     state.isProcessing = false;
     renderApp();
-    showToast(`Error: ${err.message || 'Failed to process document'}`, 'error');
+    showToast(
+      err instanceof UserFacingError
+        ? err.message
+        : 'Sorry, this file could not be processed. It may be damaged or in an unsupported format. Please try another file.',
+      'error'
+    );
   }
 }
 
@@ -2290,6 +2244,17 @@ function attachGlobalListeners() {
   document.getElementById('nav-all-tools')?.addEventListener('click', () => {
     closeMobileMenu();
     goHome();
+  });
+
+  // Mobile drawer categories work from any screen (they used to do nothing inside a tool)
+  document.querySelectorAll('.mobile-cat-btn[data-cat-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activeCategory = btn.getAttribute('data-cat-id');
+      state.searchQuery = '';
+      closeMobileMenu();
+      if (state.currentView === 'home') reRenderHome();
+      else goHome();
+    });
   });
 
   // Mobile Drawer Event Handlers
@@ -2356,61 +2321,53 @@ function attachGlobalListeners() {
 }
 
 function attachHomeListeners() {
-  // Search input
+  // Search: only the results area is re-rendered, so the input keeps focus and caret.
   const searchInput = document.getElementById('tool-search-input');
   if (searchInput) {
     searchInput.addEventListener('input', (e) => {
       state.searchQuery = e.target.value;
-      reRenderHome();
+      reRenderHomeResults();
+    });
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        const first = getFilteredTools()[0];
+        if (first) openTool(first.id);
+      }
     });
   }
+  attachHomeResultListeners();
+}
 
-  // Clear search button
-  document.getElementById('search-clear-btn')?.addEventListener('click', () => {
-    state.searchQuery = '';
-    reRenderHome();
-    document.getElementById('tool-search-input')?.focus();
-  });
-
-  // Quick search tags
-  document.querySelectorAll('[data-quick-search]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.searchQuery = btn.getAttribute('data-quick-search');
-      reRenderHome();
-    });
-  });
-
-  // Category filter tabs (desktop & mobile)
-  document.querySelectorAll('[data-cat-id]').forEach((btn) => {
+function attachHomeResultListeners() {
+  // Category filter tabs
+  document.querySelectorAll('.th-tab[data-cat-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.activeCategory = btn.getAttribute('data-cat-id');
-      closeMobileMenu();
-      reRenderHome();
-    });
-  });
-
-  // Workflow cards (Popular Workflows)
-  document.querySelectorAll('[data-workflow-launch]').forEach((card) => {
-    card.addEventListener('click', () => {
-      const toolId = card.getAttribute('data-workflow-launch');
-      openTool(toolId);
+      reRenderHomeResults();
     });
   });
 
   // Tool cards
-  document.querySelectorAll('.tool-card').forEach((card) => {
-    card.addEventListener('click', () => {
-      const toolId = card.getAttribute('data-tool-card-id');
-      openTool(toolId);
-    });
+  document.querySelectorAll('[data-tool-card-id]').forEach((card) => {
+    card.addEventListener('click', () => openTool(card.getAttribute('data-tool-card-id')));
   });
 
   // Reset search button (empty state)
   document.getElementById('reset-search-btn')?.addEventListener('click', () => {
     state.searchQuery = '';
     state.activeCategory = 'all';
-    reRenderHome();
+    const input = document.getElementById('tool-search-input');
+    if (input) input.value = '';
+    reRenderHomeResults();
   });
+}
+
+function reRenderHomeResults() {
+  const box = document.getElementById('home-results');
+  if (!box) return reRenderHome();
+  box.innerHTML = renderHomeResults();
+  createIcons({ icons, root: box });
+  attachHomeResultListeners();
 }
 
 function reRenderHome() {
@@ -2879,6 +2836,81 @@ function attachStudioListeners() {
       state.toolOptions.imgScale = parseFloat(e.target.value);
     });
   }
+
+  // Merge filename input
+  const mergeFilenameInput = document.getElementById('merge-filename-input');
+  if (mergeFilenameInput) {
+    mergeFilenameInput.addEventListener('input', (e) => {
+      state.toolOptions.mergeFilename = e.target.value;
+    });
+  }
+
+  // JPG-to-PDF custom filename
+  const imgCustomFilenameInput = document.getElementById('img-custom-filename-input');
+  if (imgCustomFilenameInput) {
+    imgCustomFilenameInput.addEventListener('input', (e) => {
+      state.toolOptions.imgCustomFilename = e.target.value;
+    });
+  }
+
+  // Page numbers: skip first page toggle
+  const skipFirstPageCheck = document.getElementById('skip-first-page-check');
+  if (skipFirstPageCheck) {
+    skipFirstPageCheck.addEventListener('change', (e) => {
+      state.toolOptions.skipFirstPageNum = e.target.checked;
+    });
+  }
+
+  // Page numbers: start number
+  const pageNumStartInput = document.getElementById('page-num-start-input');
+  if (pageNumStartInput) {
+    pageNumStartInput.addEventListener('input', (e) => {
+      state.toolOptions.pageNumberStart = parseInt(e.target.value, 10) || 1;
+    });
+  }
+
+  // Split: visual page select — click thumbnail cards to toggle
+  document.querySelectorAll('[data-split-page]').forEach((card) => {
+    card.addEventListener('click', () => {
+      const idx = parseInt(card.getAttribute('data-split-page'), 10);
+      const selected = state.toolOptions.splitSelectedPages;
+      const pos = selected.indexOf(idx);
+      if (pos === -1) {
+        selected.push(idx);
+      } else {
+        selected.splice(pos, 1);
+      }
+      renderApp();
+    });
+  });
+
+  // Rotate: per-page rotate left/right buttons
+  document.querySelectorAll('[data-per-rot-left]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const idx = parseInt(btn.getAttribute('data-per-rot-left'), 10);
+      if (!state.toolOptions.rotatePerPage) state.toolOptions.rotatePerPage = {};
+      state.toolOptions.rotatePerPage[idx] = ((state.toolOptions.rotatePerPage[idx] || 0) - 90 + 360) % 360;
+      // Update just the image transform without full re-render for smoothness
+      const img = btn.closest('.rotate-page-card')?.querySelector('img');
+      if (img) img.style.transform = `rotate(${state.toolOptions.rotatePerPage[idx]}deg)`;
+      const label = btn.closest('.rotate-page-card')?.querySelector('.rotate-page-label');
+      if (label) label.textContent = `Page ${idx + 1}${state.toolOptions.rotatePerPage[idx] ? ' ('+state.toolOptions.rotatePerPage[idx]+'°)' : ''}`;
+    });
+  });
+
+  document.querySelectorAll('[data-per-rot-right]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const idx = parseInt(btn.getAttribute('data-per-rot-right'), 10);
+      if (!state.toolOptions.rotatePerPage) state.toolOptions.rotatePerPage = {};
+      state.toolOptions.rotatePerPage[idx] = ((state.toolOptions.rotatePerPage[idx] || 0) + 90) % 360;
+      const img = btn.closest('.rotate-page-card')?.querySelector('img');
+      if (img) img.style.transform = `rotate(${state.toolOptions.rotatePerPage[idx]}deg)`;
+      const label = btn.closest('.rotate-page-card')?.querySelector('.rotate-page-label');
+      if (label) label.textContent = `Page ${idx + 1}${state.toolOptions.rotatePerPage[idx] ? ' ('+state.toolOptions.rotatePerPage[idx]+'°)' : ''}`;
+    });
+  });
 
   // Execute Action Button
   document.getElementById('execute-tool-action-btn')?.addEventListener('click', executeTool);

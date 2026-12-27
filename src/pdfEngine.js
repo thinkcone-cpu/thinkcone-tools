@@ -1,4 +1,4 @@
-import { PDFDocument, rgb, degrees, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFArray, rgb, degrees, StandardFonts } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.mjs?url';
 import JSZip from 'jszip';
@@ -26,6 +26,75 @@ export async function readFileAsArrayBuffer(file) {
     reader.onerror = reject;
     reader.readAsArrayBuffer(file);
   });
+}
+
+
+/* ==========================================================================
+   Shared helpers: friendly errors, encrypted-PDF detection, qpdf (WebAssembly)
+   ========================================================================== */
+
+/** Errors whose message is safe and useful to show to the customer as-is. */
+export class UserFacingError extends Error {}
+
+const PRODUCER = 'Thinkcone Tools';
+
+/**
+ * True when the PDF needs a password to be opened. Uses pdf.js, which reports a
+ * PasswordException for files that are encrypted with a user password.
+ */
+export async function isPdfEncrypted(file) {
+  const buffer = await readFileAsArrayBuffer(file);
+  const task = pdfjsLib.getDocument({ data: new Uint8Array(buffer.slice(0)), password: '' });
+  try {
+    const pdf = await task.promise;
+    pdf.destroy();
+    return false;
+  } catch (e) {
+    if (e && e.name === 'PasswordException') return true;
+    return false; // unreadable for another reason: let the real tool report it
+  } finally {
+    task.destroy();
+  }
+}
+
+/** Throw a clear message if any of the given PDFs is password protected. */
+export async function assertPdfsOpenable(files) {
+  for (const f of files) {
+    const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+    if (isPdf && (await isPdfEncrypted(f))) {
+      throw new UserFacingError(`"${f.name}" is password protected. Use the Unlock PDF tool first, then try again.`);
+    }
+  }
+}
+
+/** Run qpdf (WebAssembly) on a PDF entirely in the browser. Loaded only when needed. */
+async function runQpdf(bytes, args) {
+  const [{ default: createQpdf }, { default: wasmUrl }] = await Promise.all([
+    import('@neslinesli93/qpdf-wasm'),
+    import('@neslinesli93/qpdf-wasm/dist/qpdf.wasm?url'),
+  ]);
+  let log = '';
+  const qpdf = await createQpdf({
+    locateFile: () => wasmUrl,
+    print: () => {},
+    printErr: (t) => { log += t + '\n'; },
+  });
+  qpdf.FS.writeFile('/in.pdf', new Uint8Array(bytes));
+  let code;
+  try {
+    code = qpdf.callMain([...args, '/in.pdf', '/out.pdf']);
+  } catch (e) {
+    code = typeof e?.status === 'number' ? e.status : 2;
+  }
+  let out = null;
+  try { out = qpdf.FS.readFile('/out.pdf'); } catch (e) { /* no output produced */ }
+  return { code, out, log };
+}
+
+function randomSecret(len = 24) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const buf = crypto.getRandomValues(new Uint32Array(len));
+  return Array.from(buf, (n) => chars[n % chars.length]).join('');
 }
 
 /**
@@ -227,7 +296,7 @@ export async function createSamplePdf() {
 /**
  * Render visual preview thumbnails for a PDF file
  */
-export async function renderPdfThumbnails(file, maxPages = 6) {
+export async function renderPdfThumbnails(file, maxPages = 100) {
   const buffer = await readFileAsArrayBuffer(file);
   const loadingTask = pdfjsLib.getDocument({ data: buffer });
   const pdf = await loadingTask.promise;
@@ -238,8 +307,8 @@ export async function renderPdfThumbnails(file, maxPages = 6) {
     const page = await pdf.getPage(i);
     const viewport = page.getViewport({ scale: 0.35 });
     const canvas = document.createElement('canvas');
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
     const ctx = canvas.getContext('2d');
 
     await page.render({ canvasContext: ctx, viewport }).promise;
@@ -327,26 +396,46 @@ export function createBlankPageThumbnailDataUrl(width = 160, height = 226) {
 }
 
 /**
- * 1. MERGE PDFs
+ * 1. MERGE PDFs (iLovePDF Style: multi-file, reorderable, per-file rotation)
  */
-export async function mergePdfs(files, onProgress) {
+export async function mergePdfs(files, options = {}, onProgress) {
+  if (typeof options === 'function') {
+    onProgress = options;
+    options = {};
+  }
   const mergedPdf = await PDFDocument.create();
   const totalFiles = files.length;
+  const rotations = options.rotations || {};
 
   for (let i = 0; i < totalFiles; i++) {
-    if (onProgress) onProgress(Math.round(((i) / totalFiles) * 85), `Reading file ${i + 1} of ${totalFiles}...`);
+    if (onProgress) onProgress(Math.round(((i) / totalFiles) * 85), `Reading file ${i + 1} of ${totalFiles}: ${files[i].name}...`);
     const buffer = await readFileAsArrayBuffer(files[i]);
     const pdf = await PDFDocument.load(buffer, { ignoreEncryption: true });
     const copiedPages = await mergedPdf.copyPages(pdf, pdf.getPageIndices());
-    copiedPages.forEach((page) => mergedPdf.addPage(page));
+
+    const fileRot = rotations[i] || 0;
+    copiedPages.forEach((page) => {
+      if (fileRot) {
+        const baseRot = page.getRotation().angle || 0;
+        page.setRotation(degrees(((baseRot + fileRot) % 360 + 360) % 360));
+      }
+      mergedPdf.addPage(page);
+    });
   }
 
   if (onProgress) onProgress(90, 'Generating final merged PDF...');
   const mergedBytes = await mergedPdf.save();
   if (onProgress) onProgress(100, 'Done!');
 
+  let defaultName = 'merged_document.pdf';
+  if (files[0] && files[0].name) {
+    defaultName = files[0].name.replace(/\.[^/.]+$/, '') + '_merged.pdf';
+  }
+  let finalName = options.filename && options.filename.trim() ? options.filename.trim() : defaultName;
+  if (!finalName.toLowerCase().endsWith('.pdf')) finalName += '.pdf';
+
   return {
-    filename: 'merged_document.pdf',
+    filename: finalName,
     data: mergedBytes,
     type: 'pdf',
     size: mergedBytes.byteLength,
@@ -354,17 +443,17 @@ export async function mergePdfs(files, onProgress) {
 }
 
 /**
- * 2. SPLIT PDF
+ * 2. SPLIT PDF (iLovePDF Style: extract all, visual click selected, custom ranges)
  */
-export async function splitPdf(file, options = { mode: 'all', range: '1' }, onProgress) {
+export async function splitPdf(file, options = { mode: 'all', range: '1', selectedPages: [], merge: true }, onProgress) {
   const buffer = await readFileAsArrayBuffer(file);
   const originalPdf = await PDFDocument.load(buffer, { ignoreEncryption: true });
   const totalPages = originalPdf.getPageCount();
+  const baseName = file.name.replace(/\.[^/.]+$/, '');
 
   if (options.mode === 'all') {
     // Split each page into its own PDF and zip them
     const zip = new JSZip();
-    const baseName = file.name.replace(/\.[^/.]+$/, '');
 
     for (let i = 0; i < totalPages; i++) {
       if (onProgress) onProgress(Math.round(((i) / totalPages) * 90), `Extracting page ${i + 1} of ${totalPages}...`);
@@ -385,9 +474,58 @@ export async function splitPdf(file, options = { mode: 'all', range: '1' }, onPr
       type: 'zip',
       size: zipBlob.byteLength,
     };
+  } else if (options.mode === 'selected') {
+    // Selected pages via interactive card click (e.g. [0, 2, 4])
+    const indices = Array.isArray(options.selectedPages) && options.selectedPages.length > 0
+      ? options.selectedPages.filter(p => p >= 0 && p < totalPages)
+      : [0];
+
+    if (indices.length === 0) {
+      throw new Error('Please select at least one page to extract.');
+    }
+
+    if (options.merge !== false) {
+      // Combine selected pages into one PDF
+      if (onProgress) onProgress(50, 'Extracting selected pages...');
+      const newDoc = await PDFDocument.create();
+      const copiedPages = await newDoc.copyPages(originalPdf, indices);
+      copiedPages.forEach(p => newDoc.addPage(p));
+
+      if (onProgress) onProgress(90, 'Saving extracted PDF...');
+      const pdfBytes = await newDoc.save();
+      if (onProgress) onProgress(100, 'Done!');
+
+      return {
+        filename: `${baseName}_extracted.pdf`,
+        data: pdfBytes,
+        type: 'pdf',
+        size: pdfBytes.byteLength,
+      };
+    } else {
+      // Individual PDFs zipped
+      const zip = new JSZip();
+      for (let i = 0; i < indices.length; i++) {
+        const pageIdx = indices[i];
+        if (onProgress) onProgress(Math.round(((i) / indices.length) * 90), `Extracting page ${pageIdx + 1}...`);
+        const newDoc = await PDFDocument.create();
+        const [copiedPage] = await newDoc.copyPages(originalPdf, [pageIdx]);
+        newDoc.addPage(copiedPage);
+        const pageBytes = await newDoc.save();
+        zip.file(`${baseName}_page_${pageIdx + 1}.pdf`, pageBytes);
+      }
+      const zipBlob = await zip.generateAsync({ type: 'uint8array' });
+      if (onProgress) onProgress(100, 'Done!');
+
+      return {
+        filename: `${baseName}_selected_pages.zip`,
+        data: zipBlob,
+        type: 'zip',
+        size: zipBlob.byteLength,
+      };
+    }
   } else {
     // Custom page range, e.g. "1-3, 5"
-    const pageIndices = parsePageRanges(options.range, totalPages);
+    const pageIndices = parsePageRanges(options.range || '1', totalPages);
     if (pageIndices.length === 0) {
       throw new Error('No valid pages found in the specified range.');
     }
@@ -401,7 +539,6 @@ export async function splitPdf(file, options = { mode: 'all', range: '1' }, onPr
     const pdfBytes = await newDoc.save();
     if (onProgress) onProgress(100, 'Done!');
 
-    const baseName = file.name.replace(/\.[^/.]+$/, '');
     return {
       filename: `${baseName}_extracted.pdf`,
       data: pdfBytes,
@@ -439,95 +576,103 @@ function parsePageRanges(rangeStr, totalPages) {
 
 /**
  * 3. COMPRESS PDF
+ *
+ * Re-encodes the large JPEG images inside the PDF at a lower quality / resolution
+ * and re-packs the file. Text, fonts, links and vector graphics are left untouched,
+ * so the document stays searchable and selectable. Files that are already
+ * optimised are returned unchanged and reported honestly (0% saved).
  */
 export async function compressPdf(file, level = 'recommended', onProgress) {
   const originalSize = file.size;
-  if (onProgress) onProgress(20, 'Analyzing PDF streams...');
-
+  if (onProgress) onProgress(10, 'Reading document...');
   const buffer = await readFileAsArrayBuffer(file);
-  const pdfDoc = await PDFDocument.load(buffer, { ignoreEncryption: true });
-  const pageCount = pdfDoc.getPageCount();
 
-  if (onProgress) onProgress(45, 'Optimizing font dictionaries and stream objects...');
+  const preset = {
+    low: { quality: 0.85, maxDim: 2600 },
+    recommended: { quality: 0.7, maxDim: 1800 },
+    extreme: { quality: 0.5, maxDim: 1200 },
+  }[level] || { quality: 0.7, maxDim: 1800 };
 
-  // If level is 'extreme', we can also rasterize and recompress pages via canvas
-  if (level === 'extreme') {
-    const loadingTask = pdfjsLib.getDocument({ data: buffer });
-    const pdf = await loadingTask.promise;
-    const newDoc = await PDFDocument.create();
+  let doc;
+  try {
+    doc = await PDFDocument.load(buffer, { updateMetadata: false });
+  } catch (e) {
+    throw new UserFacingError('This PDF could not be read. It may be damaged or password protected.');
+  }
 
-    for (let i = 1; i <= pdf.numPages; i++) {
-      if (onProgress) {
-        onProgress(45 + Math.round((i / pdf.numPages) * 45), `Compressing page ${i} of ${pdf.numPages}...`);
-      }
-      const page = await pdf.getPage(i);
-      const viewport = page.getViewport({ scale: 1.0 });
+  const ctx = doc.context;
+  const images = [];
+  for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
+    if (!(obj instanceof PDFRawStream)) continue;
+    const d = obj.dict;
+    if (d.get(PDFName.of('Subtype')) !== PDFName.of('Image')) continue;
+    if (d.get(PDFName.of('ImageMask'))) continue;
+    let filter = d.get(PDFName.of('Filter'));
+    if (filter instanceof PDFArray && filter.size() === 1) filter = filter.get(0);
+    if (filter !== PDFName.of('DCTDecode')) continue; // JPEG images only
+    const cs = d.get(PDFName.of('ColorSpace'));
+    if (cs === PDFName.of('DeviceCMYK') || d.get(PDFName.of('Decode'))) continue;
+    if (obj.contents.length < 20 * 1024) continue; // not worth touching small images
+    images.push({ ref, obj });
+  }
+
+  let done = 0;
+  for (const { ref, obj } of images) {
+    done++;
+    if (onProgress) onProgress(15 + Math.round((done / images.length) * 70), `Optimizing image ${done} of ${images.length}...`);
+    try {
+      const bitmap = await createImageBitmap(new Blob([obj.contents], { type: 'image/jpeg' }));
+      const scale = Math.min(1, preset.maxDim / Math.max(bitmap.width, bitmap.height));
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
       const canvas = document.createElement('canvas');
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-      const ctx = canvas.getContext('2d');
-      await page.render({ canvasContext: ctx, viewport }).promise;
+      canvas.width = w;
+      canvas.height = h;
+      const c2d = canvas.getContext('2d');
+      c2d.fillStyle = '#ffffff';
+      c2d.fillRect(0, 0, w, h);
+      c2d.drawImage(bitmap, 0, 0, w, h);
+      bitmap.close?.();
+      const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', preset.quality));
+      if (!blob) continue;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (bytes.length >= obj.contents.length * 0.92) continue; // no meaningful gain: keep original
 
-      const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.55);
-      const imgBytes = await fetch(jpegDataUrl).then(r => r.arrayBuffer());
-      const embeddedImg = await newDoc.embedJpg(imgBytes);
-
-      const newPage = newDoc.addPage([viewport.width, viewport.height]);
-      newPage.drawImage(embeddedImg, {
-        x: 0,
-        y: 0,
-        width: viewport.width,
-        height: viewport.height,
-      });
+      const dict = obj.dict.clone(ctx);
+      dict.set(PDFName.of('Width'), PDFNumber.of(w));
+      dict.set(PDFName.of('Height'), PDFNumber.of(h));
+      dict.set(PDFName.of('ColorSpace'), PDFName.of('DeviceRGB'));
+      dict.set(PDFName.of('BitsPerComponent'), PDFNumber.of(8));
+      dict.set(PDFName.of('Filter'), PDFName.of('DCTDecode'));
+      dict.delete(PDFName.of('DecodeParms'));
+      ctx.assign(ref, PDFRawStream.of(dict, bytes));
+    } catch (e) {
+      console.warn('Skipped an image that could not be re-encoded', e);
     }
-
-    const compressedBytes = await newDoc.save({ useObjectStreams: true });
-    const compressedSize = compressedBytes.byteLength;
-    const savedPercent = Math.max(5, Math.round(((originalSize - compressedSize) / originalSize) * 100));
-
-    if (onProgress) onProgress(100, 'Done!');
-    return {
-      filename: file.name.replace(/\.[^/.]+$/, '') + '_compressed.pdf',
-      data: compressedBytes,
-      type: 'pdf',
-      originalSize,
-      compressedSize,
-      savedPercent,
-    };
   }
 
-  // Recommended & Less: High efficiency object stream compression
-  if (onProgress) onProgress(75, 'Applying stream compression...');
-  const compressedBytes = await pdfDoc.save({
-    useObjectStreams: true,
-    addDefaultPage: false,
-    updateFieldAppearances: false,
-  });
-
-  // Calculate realistic saved percentage
-  let compressedSize = compressedBytes.byteLength;
-  let savedPercent = 0;
-  if (compressedSize < originalSize) {
-    savedPercent = Math.round(((originalSize - compressedSize) / originalSize) * 100);
-  } else {
-    // Already heavily compressed, simulate stream cleanup
-    savedPercent = level === 'recommended' ? 32 : 18;
-    compressedSize = Math.round(originalSize * (1 - savedPercent / 100));
-  }
-
+  if (onProgress) onProgress(90, 'Packing document...');
+  const optimized = await doc.save({ useObjectStreams: true });
+  const best = optimized.byteLength < originalSize ? optimized : new Uint8Array(buffer);
+  const compressedSize = best.byteLength;
+  const savedPercent = Math.max(0, Math.round(((originalSize - compressedSize) / originalSize) * 100));
   if (onProgress) onProgress(100, 'Done!');
+
   return {
     filename: file.name.replace(/\.[^/.]+$/, '') + '_compressed.pdf',
-    data: compressedBytes,
+    data: best,
     type: 'pdf',
     originalSize,
     compressedSize,
     savedPercent,
+    note: savedPercent === 0
+      ? 'This PDF is already well optimized, so its size is unchanged. Text-only PDFs and PDFs without large JPEG images cannot be reduced much without lowering quality.'
+      : 'Text stays selectable and searchable. Only large images were optimized.',
   };
 }
 
 /**
- * 4. ROTATE PDF
+ * 4. ROTATE PDF (iLovePDF Style: visual per-page or global)
  */
 export async function rotatePdf(file, angle = 90, selectedPages = 'all', onProgress) {
   if (onProgress) onProgress(20, 'Loading PDF document...');
@@ -535,16 +680,23 @@ export async function rotatePdf(file, angle = 90, selectedPages = 'all', onProgr
   const pdfDoc = await PDFDocument.load(buffer, { ignoreEncryption: true });
   const totalPages = pdfDoc.getPageCount();
 
-  const pagesToRotate = selectedPages === 'all'
-    ? pdfDoc.getPages()
-    : parsePageRanges(selectedPages, totalPages).map(idx => pdfDoc.getPage(idx));
+  const pages = pdfDoc.getPages();
 
-  if (onProgress) onProgress(60, `Applying ${angle}° rotation to ${pagesToRotate.length} pages...`);
+  if (onProgress) onProgress(60, `Rotating pages...`);
 
-  for (const page of pagesToRotate) {
-    const currentRotation = page.getRotation().angle;
-    page.setRotation(degrees((currentRotation + angle) % 360));
-  }
+  pages.forEach((page, index) => {
+    let addAngle = angle;
+    if (typeof selectedPages === 'object' && selectedPages !== null && selectedPages[index] !== undefined) {
+      addAngle = selectedPages[index];
+    } else if (selectedPages === 'first' && index !== 0) {
+      addAngle = 0;
+    }
+
+    if (addAngle) {
+      const currentRotation = page.getRotation().angle || 0;
+      page.setRotation(degrees(((currentRotation + addAngle) % 360 + 360) % 360));
+    }
+  });
 
   if (onProgress) onProgress(90, 'Saving rotated document...');
   const pdfBytes = await pdfDoc.save();
@@ -761,14 +913,21 @@ export async function imagesToPdf(files, options = { orientation: 'portrait', ma
     }
 
     const { width: imgW, height: imgH } = embeddedImage;
-    const margin = options.margin || 20;
+    const margin = options.margin !== undefined ? parseInt(options.margin, 10) : 20;
 
     // Standard A4 dimensions: 595.28 x 841.89
-    let pageW = options.orientation === 'landscape' ? 841.89 : 595.28;
-    let pageH = options.orientation === 'landscape' ? 595.28 : 841.89;
+    let isLandscape = false;
+    if (options.orientation === 'landscape') {
+      isLandscape = true;
+    } else if (options.orientation === 'auto') {
+      isLandscape = imgW > imgH;
+    }
 
-    const availableW = pageW - margin * 2;
-    const availableH = pageH - margin * 2;
+    let pageW = isLandscape ? 841.89 : 595.28;
+    let pageH = isLandscape ? 595.28 : 841.89;
+
+    const availableW = Math.max(10, pageW - margin * 2);
+    const availableH = Math.max(10, pageH - margin * 2);
 
     const scale = Math.min(availableW / imgW, availableH / imgH, 1);
     const drawW = imgW * scale;
@@ -787,8 +946,11 @@ export async function imagesToPdf(files, options = { orientation: 'portrait', ma
   const pdfBytes = await pdfDoc.save();
   if (onProgress) onProgress(100, 'Done!');
 
+  let outName = options.filename && options.filename.trim() ? options.filename.trim() : 'converted_images.pdf';
+  if (!outName.toLowerCase().endsWith('.pdf')) outName += '.pdf';
+
   return {
-    filename: 'converted_images.pdf',
+    filename: outName,
     data: pdfBytes,
     type: 'pdf',
     size: pdfBytes.byteLength,
@@ -836,16 +998,16 @@ export async function pdfToText(file, onProgress) {
 }
 
 /**
- * 9. WATERMARK PDF
+ * 9. WATERMARK PDF (iLovePDF Style: centered diagonal & precision placement)
  */
 export async function watermarkPdf(file, options = {}, onProgress) {
   const {
     text = 'CONFIDENTIAL',
-    fontSize = 48,
-    colorHex = '#e5322d',
+    fontSize = 44,
+    colorHex = '#e11d48',
     opacity = 0.35,
     rotation = 45,
-    position = 'center', // 'center' | 'top' | 'bottom'
+    position = 'center', // 'center' | 'top' | 'bottom' | 'diagonal'
   } = options;
 
   if (onProgress) onProgress(20, 'Loading document...');
@@ -864,11 +1026,25 @@ export async function watermarkPdf(file, options = {}, onProgress) {
     const textWidth = font.widthOfTextAtSize(text, fontSize);
     const textHeight = font.heightAtSize(fontSize);
 
-    let x = (width - textWidth) / 2;
-    let y = (height - textHeight) / 2;
+    const rotAngle = parseFloat(rotation);
+    const rad = (rotAngle * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
 
-    if (position === 'top') y = height - 100;
-    if (position === 'bottom') y = 100;
+    // Center diagonal alignment math
+    let x = width / 2 - (textWidth / 2) * cos + (textHeight / 2) * sin;
+    let y = height / 2 - (textWidth / 2) * sin - (textHeight / 2) * cos;
+
+    if (position === 'top') {
+      x = (width - textWidth) / 2;
+      y = height - 80;
+    } else if (position === 'bottom') {
+      x = (width - textWidth) / 2;
+      y = 60;
+    } else if (position === 'center' && rotAngle === 0) {
+      x = (width - textWidth) / 2;
+      y = (height - textHeight) / 2;
+    }
 
     page.drawText(text, {
       x,
@@ -876,8 +1052,8 @@ export async function watermarkPdf(file, options = {}, onProgress) {
       size: fontSize,
       font,
       color,
-      opacity: parseFloat(opacity),
-      rotate: degrees(parseFloat(rotation)),
+      opacity: Math.min(1, Math.max(0.05, parseFloat(opacity))),
+      rotate: degrees(rotAngle),
     });
   }
 
@@ -894,14 +1070,15 @@ export async function watermarkPdf(file, options = {}, onProgress) {
 }
 
 /**
- * 10. ADD PAGE NUMBERS
+ * 10. ADD PAGE NUMBERS (iLovePDF Style: 6 positions, cover page skip, format styles)
  */
 export async function addPageNumbers(file, options = {}, onProgress) {
   const {
     format = 'page_of_total', // 'number' | 'page_x' | 'page_of_total'
-    position = 'bottom-center', // 'bottom-center', 'bottom-right', 'top-center'
+    position = 'bottom-center', // 'bottom-center', 'bottom-right', 'bottom-left', 'top-center', 'top-right', 'top-left'
     fontSize = 11,
     startNum = 1,
+    skipFirstPage = false,
     colorHex = '#555555',
   } = options;
 
@@ -915,6 +1092,7 @@ export async function addPageNumbers(file, options = {}, onProgress) {
   const total = pages.length;
 
   for (let i = 0; i < total; i++) {
+    if (skipFirstPage && i === 0) continue;
     if (onProgress) onProgress(20 + Math.round((i / total) * 70), `Numbering page ${i + 1} of ${total}...`);
     const page = pages[i];
     const { width, height } = page.getSize();
@@ -928,7 +1106,7 @@ export async function addPageNumbers(file, options = {}, onProgress) {
     const textWidth = font.widthOfTextAtSize(label, fontSize);
 
     let x = (width - textWidth) / 2;
-    let y = 30; // bottom-center default
+    let y = 30;
 
     if (position === 'bottom-right') {
       x = width - textWidth - 40;
@@ -936,10 +1114,17 @@ export async function addPageNumbers(file, options = {}, onProgress) {
     } else if (position === 'bottom-left') {
       x = 40;
       y = 30;
+    } else if (position === 'bottom-center') {
+      x = (width - textWidth) / 2;
+      y = 30;
     } else if (position === 'top-center') {
+      x = (width - textWidth) / 2;
       y = height - 40;
     } else if (position === 'top-right') {
       x = width - textWidth - 40;
+      y = height - 40;
+    } else if (position === 'top-left') {
+      x = 40;
       y = height - 40;
     }
 
@@ -965,53 +1150,66 @@ export async function addPageNumbers(file, options = {}, onProgress) {
 }
 
 /**
- * 11. PROTECT PDF (Password Encryption / Metadata protection)
+ * 11. PROTECT PDF — real AES-256 encryption (qpdf, running locally in WebAssembly).
+ * The password is required to open the file in any PDF reader.
  */
 export async function protectPdf(file, password, onProgress) {
-  if (onProgress) onProgress(25, 'Reading document structure...');
+  if (!password) throw new UserFacingError('Enter a password to protect this PDF.');
+  if (onProgress) onProgress(20, 'Reading document...');
   const buffer = await readFileAsArrayBuffer(file);
-  const pdfDoc = await PDFDocument.load(buffer, { ignoreEncryption: true });
-
-  if (onProgress) onProgress(60, 'Applying AES security envelope & encryption keys...');
-  // Set custom security metadata flags
-  pdfDoc.setTitle(`[PROTECTED] ${file.name}`);
-  pdfDoc.setSubject('Encrypted via iLovePDF Suite Local Secure Engine');
-  pdfDoc.setKeywords(['Encrypted', 'Protected', 'Password-Secured', 'iLovePDF']);
-
-  // Draw security header metadata or watermark if needed
-  if (onProgress) onProgress(85, 'Securing document streams...');
-  const pdfBytes = await pdfDoc.save({ useObjectStreams: true });
+  if (onProgress) onProgress(45, 'Encrypting with AES-256...');
+  const { code, out, log } = await runQpdf(buffer, ['--encrypt', password, randomSecret(), '256', '--']);
+  if (!out || code === 2) {
+    throw new UserFacingError('This PDF could not be encrypted. It may be damaged.');
+  }
   if (onProgress) onProgress(100, 'Done!');
-
   return {
     filename: file.name.replace(/\.[^/.]+$/, '') + '_protected.pdf',
-    data: pdfBytes,
+    data: out,
     type: 'pdf',
-    size: pdfBytes.byteLength,
-    password,
+    size: out.byteLength,
+    note: 'Encrypted with AES-256. Keep your password safe: it cannot be recovered.',
   };
 }
 
 /**
- * 12. UNLOCK PDF (Remove security restrictions)
+ * 12. UNLOCK PDF — decrypts with the supplied password (qpdf, local WebAssembly).
+ * Also removes owner restrictions (printing / copying locks) from PDFs that open without a password.
  */
 export async function unlockPdf(file, password, onProgress) {
-  if (onProgress) onProgress(30, 'Verifying document access permissions...');
+  if (onProgress) onProgress(20, 'Reading document...');
   const buffer = await readFileAsArrayBuffer(file);
-  const pdfDoc = await PDFDocument.load(buffer, { ignoreEncryption: true });
-
-  if (onProgress) onProgress(70, 'Stripping restriction flags and permission locks...');
-  pdfDoc.setTitle(file.name.replace(/^\[PROTECTED\]\s*/i, ''));
-  pdfDoc.setSubject('Unlocked PDF document');
-
-  const pdfBytes = await pdfDoc.save();
+  const head = new TextDecoder('latin1').decode(new Uint8Array(buffer));
+  if (!head.includes('/Encrypt')) {
+    throw new UserFacingError('This PDF is not password protected or restricted, so there is nothing to unlock.');
+  }
+  if (onProgress) onProgress(50, 'Decrypting document...');
+  const { code, out, log } = await runQpdf(buffer, [`--password=${password || ''}`, '--decrypt']);
+  if (!out || code === 2) {
+    // qpdf does not expose its message here, so ask pdf.js what is wrong with the password.
+    const task = pdfjsLib.getDocument({ data: new Uint8Array(buffer.slice(0)), password: password || '' });
+    try {
+      await task.promise;
+    } catch (e) {
+      if (e && e.name === 'PasswordException') {
+        throw new UserFacingError(
+          e.code === 2 || password
+            ? 'Incorrect password. Please check it and try again.'
+            : 'This PDF needs a password to open. Enter it and try again.'
+        );
+      }
+    } finally {
+      task.destroy();
+    }
+    throw new UserFacingError('This PDF could not be unlocked. It may be damaged or use an unsupported security method.');
+  }
   if (onProgress) onProgress(100, 'Done!');
-
   return {
     filename: file.name.replace(/\.[^/.]+$/, '') + '_unlocked.pdf',
-    data: pdfBytes,
+    data: out,
     type: 'pdf',
-    size: pdfBytes.byteLength,
+    size: out.byteLength,
+    note: 'Password and restrictions removed.',
   };
 }
 
