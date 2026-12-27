@@ -656,6 +656,7 @@ export async function compressPdf(file, level = 'recommended', onProgress) {
   const best = optimized.byteLength < originalSize ? optimized : new Uint8Array(buffer);
   const compressedSize = best.byteLength;
   const savedPercent = Math.max(0, Math.round(((originalSize - compressedSize) / originalSize) * 100));
+  const hasText = await pdfHasSelectableText(buffer);
   if (onProgress) onProgress(100, 'Done!');
 
   return {
@@ -667,8 +668,30 @@ export async function compressPdf(file, level = 'recommended', onProgress) {
     savedPercent,
     note: savedPercent === 0
       ? 'This PDF is already well optimized, so its size is unchanged. Text-only PDFs and PDFs without large JPEG images cannot be reduced much without lowering quality.'
-      : 'Text stays selectable and searchable. Only large images were optimized.',
+      : hasText
+        ? 'Text stays selectable and searchable. Only large images were optimized.'
+        : 'Only the page images were re-compressed. This PDF has no selectable text (it looks like a scan).',
   };
+}
+
+/** True when the first few pages contain real text, not just images. */
+async function pdfHasSelectableText(buffer) {
+  let task;
+  try {
+    task = pdfjsLib.getDocument({ data: new Uint8Array(buffer.slice(0)), password: '' });
+    const pdf = await task.promise;
+    const n = Math.min(pdf.numPages, 3);
+    for (let i = 1; i <= n; i++) {
+      const page = await pdf.getPage(i);
+      const tc = await page.getTextContent();
+      if (tc.items.some((it) => it.str && it.str.trim())) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    try { await task?.destroy(); } catch { /* ignore */ }
+  }
 }
 
 /**
