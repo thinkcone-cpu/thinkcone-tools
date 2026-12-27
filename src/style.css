@@ -4608,3 +4608,10 @@ input, select, textarea {
 /* Dark mode: brand-green text set inline is unreadable on dark surfaces, use gold instead */
 [data-theme='dark'] [style*="color: var(--primary)"] { color: var(--accent-gold) !important; }
 [data-theme='dark'] [style*="border: 2px solid #0284c7"] { color: #7dd3fc !important; }
+
+/* Dark mode: menu icons that use dark brand/slate colours inline */
+[data-theme='dark'] .mobile-nav-item [style*="color: #005043"],
+[data-theme='dark'] .mobile-nav-item [style*="color: #0d7462"],
+[data-theme='dark'] .mobile-nav-item [style*="color: #0f766e"] { color: #5fd3b8 !important; }
+[data-theme='dark'] .mobile-nav-item [style*="color: #334155"],
+[data-theme='dark'] .mobile-nav-item [style*="color: #475569"] { color: #cbd5e1 !important; }
