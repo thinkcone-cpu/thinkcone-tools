@@ -4643,3 +4643,12 @@ input, select, textarea {
   }
   .org-circle-btn { width: 36px; height: 36px; }
 }
+
+/* Move earlier / later buttons: only on touch screens, where drag and drop is unreliable */
+.org-move-btns { display: none; gap: 6px; }
+.org-move-btn { width: 36px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--text-main); cursor: pointer; }
+.org-move-btn:disabled { opacity: 0.35; cursor: default; }
+.org-move-btn:not(:disabled):active { background: var(--primary); color: #fff; border-color: var(--primary); }
+@media (hover: none) {
+  .org-move-btns { display: inline-flex; }
+}

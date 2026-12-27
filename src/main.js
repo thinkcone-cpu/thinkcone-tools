@@ -689,7 +689,7 @@ function renderOrganizeWorkspace(tool) {
       <!-- Drag & Drop Hint Banner -->
       <div class="organize-hint-banner">
         <i data-lucide="info" style="width: 16px; height: 16px; color: var(--primary); flex-shrink: 0;"></i>
-        <span>Drag and drop pages to rearrange. Hover over any page to rotate (90°), duplicate, or delete it.</span>
+        <span>Drag pages to rearrange them (on a touch screen use the arrow buttons). Rotate, duplicate or delete a page with the buttons on it.</span>
       </div>
 
       <!-- Responsive Grid of Interactive Cards (iLovePDF Style) -->
@@ -778,6 +778,14 @@ function renderOrganizeWorkspace(tool) {
               <!-- Card Footer: Original Page Number & Rotation Badge -->
               <div class="org-card-footer">
                 <span class="org-page-num">${item.isBlank ? 'Blank' : `Page ${item.pageNumber}`}</span>
+                <span class="org-move-btns">
+                  <button type="button" class="org-move-btn" data-org-move="${idx}" data-dir="-1" aria-label="Move page ${idx + 1} earlier" title="Move earlier" ${idx === 0 ? 'disabled' : ''}>
+                    <i data-lucide="arrow-left" style="width: 16px; height: 16px;"></i>
+                  </button>
+                  <button type="button" class="org-move-btn" data-org-move="${idx}" data-dir="1" aria-label="Move page ${idx + 1} later" title="Move later" ${idx === pages.length - 1 ? 'disabled' : ''}>
+                    <i data-lucide="arrow-right" style="width: 16px; height: 16px;"></i>
+                  </button>
+                </span>
                 ${
                   item.rotation !== 0
                     ? `
@@ -2660,6 +2668,20 @@ function attachStudioListeners() {
           page.rotation = (page.rotation + 90) % 360;
           renderApp();
         }
+      });
+    });
+
+    // Move earlier / later (touch-friendly alternative to drag and drop)
+    document.querySelectorAll('[data-org-move]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.getAttribute('data-org-move'), 10);
+        const to = idx + parseInt(btn.getAttribute('data-dir'), 10);
+        const list = state.toolOptions.organizePages;
+        if (to < 0 || to >= list.length) return;
+        const [moved] = list.splice(idx, 1);
+        list.splice(to, 0, moved);
+        renderApp();
       });
     });
 
