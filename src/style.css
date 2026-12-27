@@ -4654,3 +4654,9 @@ input, select, textarea {
 @media (hover: none) {
   .org-move-btns { display: inline-flex; }
 }
+
+/* Organize PDF: the action toolbar wraps to several rows on narrow or short screens.
+   Pinned, it covered about half of a small phone, so let it scroll away there. */
+@media (max-width: 640px), (max-height: 500px) {
+  .organize-top-toolbar { position: static; }
+}
