@@ -4620,9 +4620,11 @@ input, select, textarea {
    The logo wordmark keeps the brand gold. Footer is a dark surface and is not touched. */
 :root:not([data-theme='dark']) .mobile-nav-drawer [style*="color: var(--accent-gold)"],
 :root:not([data-theme='dark']) main svg[style*="accent-gold"],
-:root:not([data-theme='dark']) .studio-sidebar [style*="color: var(--accent-gold)"] { color: #7a5f0c !important; }
+:root:not([data-theme='dark']) .studio-sidebar [style*="color: var(--accent-gold)"],
+:root:not([data-theme='dark']) .free-forever-badge [style*="color: var(--accent-gold)"] { color: #7a5f0c !important; }
 :root:not([data-theme='dark']) .mobile-nav-item [style*="color: #10b981"],
 :root:not([data-theme='dark']) .mobile-free-notice [style*="color: #10b981"],
+:root:not([data-theme='dark']) .free-forever-badge [style*="color: #10b981"],
 :root:not([data-theme='dark']) [style*="border: 2px solid #10b981"] { color: #047857 !important; }
 :root:not([data-theme='dark']) [style*="border: 2px solid #0284c7"] { color: #0369a1 !important; }
 
