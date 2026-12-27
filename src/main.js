@@ -243,7 +243,7 @@ function renderApp() {
         <div class="mobile-nav-links">
           <a class="mobile-nav-item ${state.activeToolId === 'edit-pdf' ? 'active' : ''}" data-mobile-tool="edit-pdf">
             <i data-lucide="file-edit" style="width: 18px; height: 18px; color: var(--accent-gold);"></i>
-            <span>PDF Editor (Sejda-Style)</span>
+            <span>PDF Editor</span>
           </a>
           <a class="mobile-nav-item ${state.activeToolId === 'merge' ? 'active' : ''}" data-mobile-tool="merge">
             <i data-lucide="layers" style="width: 18px; height: 18px; color: #005043;"></i>
@@ -275,7 +275,7 @@ function renderApp() {
           </a>
           <a class="mobile-nav-item" id="mobile-all-tools-btn">
             <i data-lucide="grid" style="width: 18px; height: 18px; color: var(--accent-gold);"></i>
-            <span>All 14+ Tools</span>
+            <span>All ${TOOLS.length} Tools</span>
           </a>
         </div>
 
@@ -358,7 +358,7 @@ function renderApp() {
 
           <div class="footer-col">
             <h4>Security & Free Access</h4>
-            <a class="footer-link" data-footer-tool="edit-pdf" style="color: var(--accent-gold); font-weight: 700;">PDF Editor (Sejda-Style)</a>
+            <a class="footer-link" data-footer-tool="edit-pdf" style="color: var(--accent-gold); font-weight: 700;">PDF Editor</a>
             <a class="footer-link" data-footer-tool="watermark">Watermark PDF</a>
             <a class="footer-link" data-footer-tool="page-numbers">Page Numbers</a>
             <a class="footer-link" data-footer-tool="protect">Protect with Password</a>
@@ -881,7 +881,7 @@ function renderOrganizeSidebar() {
       <div class="organize-tips-box">
         <div style="font-weight: 700; font-size: 0.85rem; margin-bottom: 6px; color: var(--text-main); display: flex; align-items: center; gap: 6px;">
           <i data-lucide="sparkles" style="width: 14px; height: 14px; color: var(--accent-gold);"></i>
-          <span>iLovePDF Organize Features</span>
+          <span>Organize tips</span>
         </div>
         <ul style="margin: 0; padding-left: 18px; font-size: 0.8rem; color: var(--text-muted); line-height: 1.5;">
           <li>Drag & drop cards to reorder anywhere</li>
@@ -1325,7 +1325,7 @@ function renderToolSpecificControls(tool, opts) {
       return `
         <div class="form-group">
           <span class="form-label">Full Interactive Editor</span>
-          <p class="form-sublabel">Edit your document directly on the interactive canvas with Sejda-style power:</p>
+          <p class="form-sublabel">Edit your document directly on the page:</p>
           <ul style="font-size: 0.82rem; color: var(--text-muted); padding-left: 18px; margin-top: 8px; line-height: 1.6;">
             <li><strong>Text:</strong> Click anywhere on page to type</li>
             <li><strong>Whiteout:</strong> Drag to erase/redact text</li>
@@ -1682,10 +1682,10 @@ function renderToolSpecificControls(tool, opts) {
       return `
         <div class="form-group" style="background: rgba(220,189,84,0.12); border: 1px solid var(--accent-gold); border-radius: var(--radius-md); padding: 12px 14px; margin-bottom: 4px;">
           <div style="display:flex; align-items:flex-start; gap:8px;">
-            <i data-lucide="alert-triangle" style="width:16px; height:16px; color: var(--accent-gold); flex-shrink:0; margin-top:2px;"></i>
+            <i data-lucide="lock" style="width:16px; height:16px; color: var(--accent-gold); flex-shrink:0; margin-top:2px;"></i>
             <p style="font-size:0.8rem; color: var(--text-main); margin:0; line-height:1.5;">
-              <strong>Note:</strong> This tool applies metadata-level protection via open PDF standards.
-              For AES-256 encryption, use Adobe Acrobat or a native PDF reader.
+              <strong>Note:</strong> The file is encrypted with AES-256 and needs this password to open.
+              If you forget the password it cannot be recovered, so keep it safe.
             </p>
           </div>
         </div>
