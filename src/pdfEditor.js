@@ -1225,6 +1225,10 @@ export class PdfEditor {
           return;
         }
 
+        // Clicking existing document text is handled by that overlay's own click handler.
+        // Without this guard a stray "Type text here" box was created underneath it.
+        if (this.activeTool === 'text' && e.target.closest('.existing-pdf-text-item')) return;
+
         // Clicked on blank viewport space
         this.deselectAnnotation();
         const rect = viewport.getBoundingClientRect();

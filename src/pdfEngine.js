@@ -1550,6 +1550,8 @@ export async function applyPdfEdits(file, pagesEdits, onProgress) {
           }
 
           case 'text': {
+            // Never print an untouched placeholder or an empty box into the document
+            if (!edit.isReplacement && (!String(edit.text || '').trim() || edit.text === 'Type text here')) break;
             let fontToUse = fonts.helvetica;
             const family = (edit.fontFamily || 'helvetica').toLowerCase();
             const bold = Boolean(edit.isBold);
