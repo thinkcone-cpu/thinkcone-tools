@@ -4615,3 +4615,16 @@ input, select, textarea {
 [data-theme='dark'] .mobile-nav-item [style*="color: #0f766e"] { color: #5fd3b8 !important; }
 [data-theme='dark'] .mobile-nav-item [style*="color: #334155"],
 [data-theme='dark'] .mobile-nav-item [style*="color: #475569"] { color: #cbd5e1 !important; }
+
+/* Light mode: gold and light-green text/icons on white need a darker shade to be readable.
+   The logo wordmark keeps the brand gold. Footer is a dark surface and is not touched. */
+:root:not([data-theme='dark']) .mobile-nav-drawer [style*="color: var(--accent-gold)"],
+:root:not([data-theme='dark']) main svg[style*="accent-gold"],
+:root:not([data-theme='dark']) .studio-sidebar [style*="color: var(--accent-gold)"] { color: #7a5f0c !important; }
+:root:not([data-theme='dark']) .mobile-nav-item [style*="color: #10b981"],
+:root:not([data-theme='dark']) .mobile-free-notice [style*="color: #10b981"],
+:root:not([data-theme='dark']) [style*="border: 2px solid #10b981"] { color: #047857 !important; }
+:root:not([data-theme='dark']) [style*="border: 2px solid #0284c7"] { color: #0369a1 !important; }
+
+/* Light mode: darken tool-card icon colours slightly so pale ones (gold, light green, orange) stay visible */
+:root:not([data-theme='dark']) .th-card-icon { color: color-mix(in srgb, var(--tc) 68%, #000000); }
