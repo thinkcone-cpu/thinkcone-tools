@@ -892,8 +892,8 @@ function renderOrganizeSidebar() {
           <span>Organize tips</span>
         </div>
         <ul style="margin: 0; padding-left: 18px; font-size: 0.8rem; color: var(--text-muted); line-height: 1.5;">
-          <li>Drag & drop cards to reorder anywhere</li>
-          <li>Hover card to rotate (↺/↻), duplicate, or delete</li>
+          <li>Drag & drop cards to reorder (on a touch screen, use the arrow buttons)</li>
+          <li>Use the buttons on a card to rotate (↺/↻), duplicate, or delete</li>
           <li>Add multiple PDFs to combine & sort</li>
           <li>100% private, client-side execution</li>
         </ul>
