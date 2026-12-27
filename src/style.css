@@ -4667,3 +4667,6 @@ input, select, textarea {
   .studio-title-area { flex-direction: column; align-items: flex-start; gap: 12px; }
   .studio-title-text h1 { font-size: 1.5rem; }
 }
+
+/* The back button was squeezed onto two lines on tool pages with a long description (Organize PDF). */
+.back-btn { flex-shrink: 0; white-space: nowrap; }
